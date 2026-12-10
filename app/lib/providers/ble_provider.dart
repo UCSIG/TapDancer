@@ -691,6 +691,23 @@ class BLENotifier extends StateNotifier<BLEState> {
     return SendCommandErrors.retryFailed;
   }
 
+  /// Re-reads the configurations (from flash) and connections of [deviceId].
+  /// Completes once the configurations arrived, or after [timeout].
+  Future<void> refreshDevice(String deviceId, {Duration timeout = const Duration(seconds: 4)}) async {
+    final d = _deviceById(deviceId);
+    if (d == null || !d.connected) return;
+
+    final before = d.settings;
+    if (await _sendRetry(d.id, BLECommand.getConfigurations(true)) != SendCommandErrors.success) return;
+    await _sendRetry(d.id, BLECommand.getConnections());
+
+    // Parsing a response always creates a new settings object.
+    final deadline = DateTime.now().add(timeout);
+    while (d.connected && identical(d.settings, before) && DateTime.now().isBefore(deadline)) {
+      await Future.delayed(const Duration(milliseconds: 50));
+    }
+  }
+
   Future<void> _refreshAutoOff() async {
     for (final d in _devices.values.toList()) {
       if (d.connected && !d.disconnecting && !d.setupOngoing) {

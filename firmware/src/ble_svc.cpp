@@ -53,6 +53,10 @@ static uint32_t g_uart_rx_epoch_seen[BLE_MAX_CONNECTION];
 static volatile uint32_t g_uart_client_epoch[BLE_MAX_CONNECTION];
 static QueueHandle_t g_uart_rx_queue = NULL;
 
+// Bumped on every connect, disconnect and secured connection, so the main loop
+// can tell the apps about the changed connection list.
+static volatile uint32_t g_conn_change_count = 0;
+
 // Sender of the line being processed by the main loop, or invalid.
 static uint16_t g_uart_reply_conn = BLE_CONN_HANDLE_INVALID;
 
@@ -196,6 +200,7 @@ void ble_connect_cb(uint16_t conn_handle) {
     connection->requestConnectionParameter(9, 2, BLE_SUPERVISION_TIMEOUT_MS / 10);
 
     LOGI(MODULE_NAME, "[%lu] Connected to %s", conn_handle, central_name);
+    g_conn_change_count++;
     if (ble_get_connected() < settings->ble_config.max_connections) {
         ble_restart_advertising(0);
     }
@@ -214,6 +219,7 @@ void ble_disconnect_cb(uint16_t conn_handle, uint8_t reason) {
     if (conn_handle < BLE_MAX_CONNECTION) {
         g_uart_rx_epoch[conn_handle]++;
     }
+    g_conn_change_count++;
 
     ble_restart_advertising(0);
 }
@@ -262,6 +268,9 @@ void ble_pair_complete_cb(uint16_t conn_hdl, uint8_t auth_status) {
 
 void ble_secured_conn_cb(uint16_t conn_hdl) {
     LOGD(MODULE_NAME, "[%lu] Secured connestion callback", conn_hdl);
+
+    // Bonding status changed.
+    g_conn_change_count++;
 }
 
 void ble_stop_advertising_cb(void) {
@@ -278,6 +287,10 @@ uint8_t ble_get_connected(void) {
 
 bool ble_is_connected(uint16_t conn_hdl) {
     return Bluefruit.connected(conn_hdl);
+}
+
+uint32_t ble_connection_change_count(void) {
+    return g_conn_change_count;
 }
 
 uint8_t ble_get_address(uint8_t mac[6]) {

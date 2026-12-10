@@ -138,16 +138,7 @@ class DeviceSelector extends ConsumerWidget {
           icon: const Icon(Icons.refresh),
           tooltip: 'Refresh configuration',
           onPressed: () {
-            ref.read(bleProvider.notifier).sendCommand(
-                  bleState.selectedDeviceId,
-                  BLECommand.getConfigurations(true),
-                  true,
-                );
-            ref.read(bleProvider.notifier).sendCommand(
-                  bleState.selectedDeviceId,
-                  BLECommand.getConnections(),
-                  true,
-                );
+            ref.read(bleProvider.notifier).refreshDevice(bleState.selectedDeviceId);
 
             if (onRefreshConfig != null) {
               onRefreshConfig!();

@@ -306,22 +306,35 @@ class _ConfigScreenState extends ConsumerState<ConfigScreen> {
     ];
     final freeIndex = _firstFreeConfigIndex(configs);
 
-    return ListView(
-      padding: const EdgeInsets.symmetric(horizontal: AppSizing.paddingXLarge),
-      children: [
-        for (final i in visibleIndices)
-          Padding(
-            padding: const EdgeInsets.only(bottom: AppSizing.paddingMedium),
-            child: _buildConfigCard(
-              name: configs[i].configName,
-              bindings: _configSummary(configs[i]),
-              isActive: _configIdx == i,
-              index: i,
+    // Pull down to re-read the configurations from the device.
+    return RefreshIndicator(
+      onRefresh: _refreshFromDevice,
+      child: ListView(
+        // Pullable even when the configs don't fill the screen.
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.symmetric(horizontal: AppSizing.paddingXLarge),
+        children: [
+          for (final i in visibleIndices)
+            Padding(
+              padding: const EdgeInsets.only(bottom: AppSizing.paddingMedium),
+              child: _buildConfigCard(
+                name: configs[i].configName,
+                bindings: _configSummary(configs[i]),
+                isActive: _configIdx == i,
+                index: i,
+              ),
             ),
-          ),
-        if (freeIndex != null) _buildAddConfigCard(freeIndex),
-      ],
+          if (freeIndex != null) _buildAddConfigCard(freeIndex),
+        ],
+      ),
     );
+  }
+
+  /// Re-reads the selected device's configurations; the new ones replace the
+  /// local copy (see build).
+  Future<void> _refreshFromDevice() async {
+    await ref.read(bleProvider.notifier).refreshDevice(ref.read(bleProvider).selectedDeviceId);
+    if (mounted) setState(() => settingsChanged = false);
   }
 
   /// Per-button summary of every click type that is set, as (clickIndex, label)

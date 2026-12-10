@@ -30,6 +30,9 @@ void ble_handle_pairing_request(void);
 void ble_remove_bond(uint8_t addr[BLE_GAP_ADDR_LEN]);
 uint8_t ble_get_connected(void);
 bool ble_is_connected(uint16_t conn_hdl);
+
+/// Counter bumped on every connect, disconnect and secured connection.
+uint32_t ble_connection_change_count(void);
 uint8_t ble_get_address(uint8_t mac[6]);
 uint16_t ble_get_max_mtu(void);
 void ble_get_connection_info(uint16_t conn_handle, char central_name[64], ble_gap_addr_t* central_addr, bool* bonded);

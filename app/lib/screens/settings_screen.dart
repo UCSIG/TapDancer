@@ -102,153 +102,75 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             // Settings tiles scroll when they don't fit; the version indicator
             // is pinned to the bottom of the screen, below the scroll area.
             Expanded(
-              child: SingleChildScrollView(
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: AppSizing.paddingXLarge),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      /* -------------------- DEVICE NAME --------------------- */
-                      _buildSettingsTile(
-                        title: "Device Name",
-                        subtitle: selectedDevice?.customName != null ? "Custom name: ${selectedDevice!.displayName}" : "Tap to set a custom name for this device.",
-                        icon: Icon(
-                          Icons.edit_outlined,
-                          color: selectedDevice?.customName != null ? Theme.of(context).colorScheme.primary : null,
-                        ),
-                        onTap: selectedDevice == null ? null : () => _promptRename(selectedDevice),
-                      ),
-                      /* ---------------- AUTO-CONNECT TOGGLE. ---------------- */
-                      _buildSettingsTile(
-                        title: "Auto-Connect Device",
-                        subtitle: "Automatically try to connect to device on app startup.",
-                        icon: Icon(
-                          Icons.autorenew,
-                          color: ref.read(bleProvider.notifier).getAutoConnectFlag(selectedDeviceId) ? Theme.of(context).colorScheme.primary : null,
-                        ),
-                        trailing: Switch(
-                          value: ref.read(bleProvider.notifier).getAutoConnectFlag(selectedDeviceId),
-                          onChanged: (val) => setState(() {
-                            ref.read(bleProvider.notifier).setAutoConnectFlag(selectedDeviceId, val);
-                          }),
-                        ),
-                        onTap: null,
-                      ),
-                      /* -------------------- AUTOMATIC BACKUPS --------------- */
-                      _buildSettingsTile(
-                        title: "Automatic Backups",
-                        subtitle: "Save a backup of the configuration each time a device connects. Restore from the Button Configurations screen.",
-                        icon: Icon(
-                          Icons.backup_outlined,
-                          color: _autoBackup ? Theme.of(context).colorScheme.primary : null,
-                        ),
-                        trailing: Switch(
-                          value: _autoBackup,
-                          onChanged: (val) {
-                            setState(() => _autoBackup = val);
-                            PreferencesManager.setAutoBackupEnabled(val);
-                          },
-                        ),
-                        onTap: null,
-                      ),
-                      /* -------------------- FIRMWARE UPDATE ----------------- */
-                      _buildFirmwareTile(selectedDevice),
-                      /* -------------------- CONNECTIONS --------------------- */
-                      _buildConnectionsCard(selectedDevice?.connections ?? const []),
-                      /* ---------------- CONCURRENT CONNECTIONS -------------- */
-                      _buildMaxConnectionsTile(selectedDevice, selectedDeviceId),
-                      /* -------------------- BLE TX POWER -------------------- */
-                      _buildTxPowerTile(selectedDevice, selectedDeviceId),
-                      /* -------------------- RESTART DEVICE -------------------- */
-                      _buildSettingsTile(
-                        title: "Restart Device",
-                        subtitle: "Restart the device without changing any settings.",
-                        icon: Icon(
-                          Icons.restart_alt,
-                        ),
-                        onTap: () async {
-                          final confirmed = await showDialog<bool>(
-                            context: context,
-                            builder: (ctx) => Dialog(
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(20),
-                              ),
-                              child: Container(
-                                decoration: AppContainer.surface(),
-                                child: Padding(
-                                  padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
-                                  child: Column(
-                                    mainAxisSize: MainAxisSize.min,
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      Row(
-                                        children: [
-                                          Icon(Icons.restart_alt, color: Theme.of(context).colorScheme.primary, size: 32),
-                                          const SizedBox(width: 12),
-                                          Expanded(
-                                            child: Text(
-                                              "Restart Device",
-                                              style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
-                                            ),
-                                          ),
-                                        ],
-                                      ),
-                                      const SizedBox(height: 18),
-                                      Text(
-                                        "Are you sure you want to restart the device? This will restart the device but keep all your settings.",
-                                        style: Theme.of(context).textTheme.bodyMedium,
-                                      ),
-                                      const SizedBox(height: 24),
-                                      Row(
-                                        mainAxisAlignment: MainAxisAlignment.end,
-                                        children: [
-                                          TextButton(
-                                            onPressed: () => Navigator.of(ctx).pop(false),
-                                            child: const Text("Cancel"),
-                                          ),
-                                          const SizedBox(width: 8),
-                                          ElevatedButton(
-                                            style: ElevatedButton.styleFrom(
-                                              backgroundColor: Theme.of(context).colorScheme.primary,
-                                              foregroundColor: Theme.of(context).colorScheme.onPrimary,
-                                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-                                            ),
-                                            onPressed: () => Navigator.of(ctx).pop(true),
-                                            child: const Text("Restart"),
-                                          ),
-                                        ],
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                            ),
-                          );
-
-                          if (!mounted) return;
-                          if (confirmed == true) {
-                            ref.read(bleProvider.notifier).sendCommand(
-                                  selectedDeviceId,
-                                  BLECommand.setReset(false),
-                                  true,
-                                );
-                            // ignore: use_build_context_synchronously
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              const SnackBar(
-                                content: Text("Device restart done."),
-                                duration: Duration(seconds: 2),
-                              ),
-                            );
-                          }
-                        },
-                      ),
-                      /* ---------------- FACTORY RESET DEVICE ---------------- */
-                      _buildSettingsTile(
-                          title: "Factory Reset Device",
-                          subtitle: "Restore all settings to factory defaults.",
+              // Pull down to re-read settings and connections from the device.
+              child: RefreshIndicator(
+                onRefresh: () => ref.read(bleProvider.notifier).refreshDevice(selectedDeviceId),
+                child: SingleChildScrollView(
+                  // Pullable even when the tiles don't fill the screen.
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: AppSizing.paddingXLarge),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        /* -------------------- DEVICE NAME --------------------- */
+                        _buildSettingsTile(
+                          title: "Device Name",
+                          subtitle:
+                              selectedDevice?.customName != null ? "Custom name: ${selectedDevice!.displayName}" : "Tap to set a custom name for this device.",
                           icon: Icon(
-                            Icons.restore,
-                            color: Theme.of(context).colorScheme.error,
+                            Icons.edit_outlined,
+                            color: selectedDevice?.customName != null ? Theme.of(context).colorScheme.primary : null,
+                          ),
+                          onTap: selectedDevice == null ? null : () => _promptRename(selectedDevice),
+                        ),
+                        /* ---------------- AUTO-CONNECT TOGGLE. ---------------- */
+                        _buildSettingsTile(
+                          title: "Auto-Connect Device",
+                          subtitle: "Automatically try to connect to device on app startup.",
+                          icon: Icon(
+                            Icons.autorenew,
+                            color: ref.read(bleProvider.notifier).getAutoConnectFlag(selectedDeviceId) ? Theme.of(context).colorScheme.primary : null,
+                          ),
+                          trailing: Switch(
+                            value: ref.read(bleProvider.notifier).getAutoConnectFlag(selectedDeviceId),
+                            onChanged: (val) => setState(() {
+                              ref.read(bleProvider.notifier).setAutoConnectFlag(selectedDeviceId, val);
+                            }),
+                          ),
+                          onTap: null,
+                        ),
+                        /* -------------------- AUTOMATIC BACKUPS --------------- */
+                        _buildSettingsTile(
+                          title: "Automatic Backups",
+                          subtitle: "Save a backup of the configuration each time a device connects. Restore from the Button Configurations screen.",
+                          icon: Icon(
+                            Icons.backup_outlined,
+                            color: _autoBackup ? Theme.of(context).colorScheme.primary : null,
+                          ),
+                          trailing: Switch(
+                            value: _autoBackup,
+                            onChanged: (val) {
+                              setState(() => _autoBackup = val);
+                              PreferencesManager.setAutoBackupEnabled(val);
+                            },
+                          ),
+                          onTap: null,
+                        ),
+                        /* -------------------- FIRMWARE UPDATE ----------------- */
+                        _buildFirmwareTile(selectedDevice),
+                        /* -------------------- CONNECTIONS --------------------- */
+                        _buildConnectionsCard(selectedDevice?.connections ?? const []),
+                        /* ---------------- CONCURRENT CONNECTIONS -------------- */
+                        _buildMaxConnectionsTile(selectedDevice, selectedDeviceId),
+                        /* -------------------- BLE TX POWER -------------------- */
+                        _buildTxPowerTile(selectedDevice, selectedDeviceId),
+                        /* -------------------- RESTART DEVICE -------------------- */
+                        _buildSettingsTile(
+                          title: "Restart Device",
+                          subtitle: "Restart the device without changing any settings.",
+                          icon: Icon(
+                            Icons.restart_alt,
                           ),
                           onTap: () async {
                             final confirmed = await showDialog<bool>(
@@ -267,11 +189,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                                       children: [
                                         Row(
                                           children: [
-                                            Icon(Icons.warning_amber_rounded, color: Theme.of(context).colorScheme.error, size: 32),
+                                            Icon(Icons.restart_alt, color: Theme.of(context).colorScheme.primary, size: 32),
                                             const SizedBox(width: 12),
                                             Expanded(
                                               child: Text(
-                                                "Factory Reset Device",
+                                                "Restart Device",
                                                 style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
                                               ),
                                             ),
@@ -279,7 +201,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                                         ),
                                         const SizedBox(height: 18),
                                         Text(
-                                          "Are you sure you want to factory reset the device? You will lose your custom configuration.\nThis cannot be undone.",
+                                          "Are you sure you want to restart the device? This will restart the device but keep all your settings.",
                                           style: Theme.of(context).textTheme.bodyMedium,
                                         ),
                                         const SizedBox(height: 24),
@@ -293,12 +215,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                                             const SizedBox(width: 8),
                                             ElevatedButton(
                                               style: ElevatedButton.styleFrom(
-                                                backgroundColor: Theme.of(context).colorScheme.error,
-                                                foregroundColor: Theme.of(context).colorScheme.onError,
+                                                backgroundColor: Theme.of(context).colorScheme.primary,
+                                                foregroundColor: Theme.of(context).colorScheme.onPrimary,
                                                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
                                               ),
                                               onPressed: () => Navigator.of(ctx).pop(true),
-                                              child: const Text("Reset"),
+                                              child: const Text("Restart"),
                                             ),
                                           ],
                                         ),
@@ -313,19 +235,104 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             if (confirmed == true) {
                               ref.read(bleProvider.notifier).sendCommand(
                                     selectedDeviceId,
-                                    BLECommand.setFactoryReset(),
+                                    BLECommand.setReset(false),
                                     true,
                                   );
                               // ignore: use_build_context_synchronously
                               ScaffoldMessenger.of(context).showSnackBar(
                                 const SnackBar(
-                                  content: Text("Factory reset done."),
+                                  content: Text("Device restart done."),
                                   duration: Duration(seconds: 2),
                                 ),
                               );
                             }
-                          }),
-                    ],
+                          },
+                        ),
+                        /* ---------------- FACTORY RESET DEVICE ---------------- */
+                        _buildSettingsTile(
+                            title: "Factory Reset Device",
+                            subtitle: "Restore all settings to factory defaults.",
+                            icon: Icon(
+                              Icons.restore,
+                              color: Theme.of(context).colorScheme.error,
+                            ),
+                            onTap: () async {
+                              final confirmed = await showDialog<bool>(
+                                context: context,
+                                builder: (ctx) => Dialog(
+                                  shape: RoundedRectangleBorder(
+                                    borderRadius: BorderRadius.circular(20),
+                                  ),
+                                  child: Container(
+                                    decoration: AppContainer.surface(),
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Row(
+                                            children: [
+                                              Icon(Icons.warning_amber_rounded, color: Theme.of(context).colorScheme.error, size: 32),
+                                              const SizedBox(width: 12),
+                                              Expanded(
+                                                child: Text(
+                                                  "Factory Reset Device",
+                                                  style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                          const SizedBox(height: 18),
+                                          Text(
+                                            "Are you sure you want to factory reset the device? You will lose your custom configuration.\nThis cannot be undone.",
+                                            style: Theme.of(context).textTheme.bodyMedium,
+                                          ),
+                                          const SizedBox(height: 24),
+                                          Row(
+                                            mainAxisAlignment: MainAxisAlignment.end,
+                                            children: [
+                                              TextButton(
+                                                onPressed: () => Navigator.of(ctx).pop(false),
+                                                child: const Text("Cancel"),
+                                              ),
+                                              const SizedBox(width: 8),
+                                              ElevatedButton(
+                                                style: ElevatedButton.styleFrom(
+                                                  backgroundColor: Theme.of(context).colorScheme.error,
+                                                  foregroundColor: Theme.of(context).colorScheme.onError,
+                                                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                                                ),
+                                                onPressed: () => Navigator.of(ctx).pop(true),
+                                                child: const Text("Reset"),
+                                              ),
+                                            ],
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              );
+
+                              if (!mounted) return;
+                              if (confirmed == true) {
+                                ref.read(bleProvider.notifier).sendCommand(
+                                      selectedDeviceId,
+                                      BLECommand.setFactoryReset(),
+                                      true,
+                                    );
+                                // ignore: use_build_context_synchronously
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text("Factory reset done."),
+                                    duration: Duration(seconds: 2),
+                                  ),
+                                );
+                              }
+                            }),
+                      ],
+                    ),
                   ),
                 ),
               ),

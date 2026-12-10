@@ -83,6 +83,15 @@ struct cmd_sync {
 };
 static struct cmd_sync g_sync = {.pending = false, .skip_conn = BLE_CONN_HANDLE_INVALID, .due_ms = 0};
 
+// Connection list sync.
+#define CMD_CONS_SYNC_DELAY_MS 1000
+struct cmd_cons_sync {
+    uint32_t seen_count; ///< ble_connection_change_count() already handled.
+    bool pending;        ///< Changes not yet pushed.
+    uint32_t due_ms;     ///< millis() at which to push.
+};
+static struct cmd_cons_sync g_cons_sync = {.seen_count = 0, .pending = false, .due_ms = 0};
+
 // Connection pushed messages skip (the app that made the synced changes).
 static uint16_t g_send_skip_conn = BLE_CONN_HANDLE_INVALID;
 
@@ -328,15 +337,29 @@ static void cmd_request_sync(void) {
 }
 
 void cmd_process_sync(void) {
-    if (!g_sync.pending || (int32_t)(millis() - g_sync.due_ms) < 0) {
-        return;
-    }
-    g_sync.pending = false;
+    uint32_t now = millis();
 
-    // The sender already knows its own changes.
-    g_send_skip_conn = g_sync.skip_conn;
-    cmd_send_configurations("G#CFGS");
-    g_send_skip_conn = BLE_CONN_HANDLE_INVALID;
+    // Config changes.
+    if (g_sync.pending && (int32_t)(now - g_sync.due_ms) >= 0) {
+        g_sync.pending = false;
+
+        // The sender already knows its own changes.
+        g_send_skip_conn = g_sync.skip_conn;
+        cmd_send_configurations("G#CFGS");
+        g_send_skip_conn = BLE_CONN_HANDLE_INVALID;
+    }
+
+    // Connection list changes.
+    uint32_t change_count = ble_connection_change_count();
+    if (change_count != g_cons_sync.seen_count) {
+        g_cons_sync.seen_count = change_count;
+        g_cons_sync.pending = true;
+        g_cons_sync.due_ms = now + CMD_CONS_SYNC_DELAY_MS;
+    }
+    if (g_cons_sync.pending && (int32_t)(now - g_cons_sync.due_ms) >= 0) {
+        g_cons_sync.pending = false;
+        cmd_G_CONS("G#CONS");
+    }
 }
 
 /* --------------------------------- SETTERS -------------------------------- */

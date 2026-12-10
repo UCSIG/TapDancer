@@ -22,7 +22,8 @@
 void cmd_init(struct settings* settings_in);
 
 /// Push the configurations to the other connected apps once a burst of
-/// config changes is over. Call from the main loop.
+/// config changes is over, and the connection list to all apps when centrals
+/// connect or disconnect. Call from the main loop.
 void cmd_process_sync(void);
 
 /// @return true if a deferred operation is pending.
