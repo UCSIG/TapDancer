@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:tapdancer/models/tapdancer_device.dart';
 import 'package:tapdancer/providers/ble_provider.dart';
+import 'package:tapdancer/providers/nav_provider.dart';
 import 'package:tapdancer/screens/firmware_update_screen.dart';
 import 'package:tapdancer/utils/app_theme.dart';
 import 'package:tapdancer/utils/logger.dart';
@@ -350,12 +351,18 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                       return TextButton(
                         onPressed: (setupOngoing || disconnecting)
                             ? null
-                            : () {
+                            : () async {
+                                final ble = ref.read(bleProvider.notifier);
                                 if (isConnected) {
-                                  ref.read(bleProvider.notifier).disconnectDevice(deviceId);
-                                } else {
-                                  ref.read(bleProvider.notifier).connectDevice(deviceId);
+                                  ble.disconnectDevice(deviceId);
+                                  return;
                                 }
+                                // On a successful connect, show this device's
+                                // button configurations.
+                                final result = await ble.connectDevice(deviceId);
+                                if (result != ConnectErrors.success || !mounted) return;
+                                ble.setSelectedDeviceId(deviceId);
+                                ref.read(navIndexProvider.notifier).select(NavTab.config);
                               },
                         style: TextButton.styleFrom(
                           foregroundColor: color,

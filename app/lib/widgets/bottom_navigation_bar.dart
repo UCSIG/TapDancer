@@ -6,10 +6,12 @@ import 'package:tapdancer/utils/app_theme.dart';
 import 'package:tapdancer/utils/firmware_info.dart';
 
 class BottomNavigationBarWidget extends ConsumerStatefulWidget {
+  final int currentIndex;
   final ValueChanged<int> onItemSelected;
 
   const BottomNavigationBarWidget({
     super.key,
+    required this.currentIndex,
     required this.onItemSelected,
   });
 
@@ -18,13 +20,8 @@ class BottomNavigationBarWidget extends ConsumerStatefulWidget {
 }
 
 class _BottomNavigationBarWidgetState extends ConsumerState<BottomNavigationBarWidget> {
-  int _currentIndex = 0;
-
   void _onTap(int index) {
-    if (_currentIndex != index) {
-      setState(() {
-        _currentIndex = index;
-      });
+    if (widget.currentIndex != index) {
       widget.onItemSelected(index); // Notify parent
     }
   }
@@ -49,7 +46,7 @@ class _BottomNavigationBarWidgetState extends ConsumerState<BottomNavigationBarW
           splashFactory: NoSplash.splashFactory,
         ),
         child: BottomNavigationBar(
-          currentIndex: _currentIndex,
+          currentIndex: widget.currentIndex,
           onTap: _onTap,
           elevation: 8,
           enableFeedback: false,

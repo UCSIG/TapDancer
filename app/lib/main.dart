@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:logger/logger.dart';
 import 'package:tapdancer/providers/ble_provider.dart';
+import 'package:tapdancer/providers/nav_provider.dart';
 import 'package:tapdancer/screens/config_screen.dart';
 import 'package:tapdancer/screens/devices_screen.dart';
 import 'package:tapdancer/screens/settings_screen.dart';
@@ -95,33 +96,46 @@ class MainShell extends ConsumerStatefulWidget {
 }
 
 class _MainShellState extends ConsumerState<MainShell> {
-  int _currentIndex = 0;
-
   final List<Widget> _pages = [
     DevicesScreen(),
     ConfigScreen(),
     SettingsScreen(),
   ];
 
+  /// Set once the first device finished connecting (auto or manual), so only
+  /// that first connection jumps to the button configurations.
+  bool _firstConnectHandled = false;
+
   void _onNavSelected(int index) {
-    setState(() {
-      if (index >= _pages.length) index = _pages.length - 1;
-      _currentIndex = index;
-    });
+    if (index >= _pages.length) index = _pages.length - 1;
+    ref.read(navIndexProvider.notifier).select(index);
   }
 
   @override
   Widget build(BuildContext context) {
     // Start ble provider.
     final _ = ref.read(bleProvider.notifier);
+    final currentIndex = ref.watch(navIndexProvider);
+
+    // Switch to the button configurations when the first device is ready,
+    // unless the user already navigated away from the devices screen.
+    ref.listen(bleProvider, (_, next) {
+      if (_firstConnectHandled) return;
+      if (!next.devices.any((d) => d.connected && !d.setupOngoing)) return;
+      _firstConnectHandled = true;
+      if (ref.read(navIndexProvider) == NavTab.devices) {
+        ref.read(navIndexProvider.notifier).select(NavTab.config);
+      }
+    });
 
     return Scaffold(
       resizeToAvoidBottomInset: false,
       body: IndexedStack(
-        index: _currentIndex,
+        index: currentIndex,
         children: _pages,
       ),
       bottomNavigationBar: BottomNavigationBarWidget(
+        currentIndex: currentIndex,
         onItemSelected: _onNavSelected,
       ),
     );

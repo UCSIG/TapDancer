@@ -131,9 +131,15 @@ class BLENotifier extends StateNotifier<BLEState> {
   /// Max wait for the disconnect confirmation (Windows may never send it).
   static const Duration _disconnectTimeout = Duration(seconds: 4);
 
+  /// Max wait for service discovery (slow on some Android phones).
+  static const Duration _discoverTimeout = Duration(seconds: 15);
+
   /// True while [connectAllDevices] runs, so startup and availability changes
   /// don't start overlapping passes.
   bool _autoConnectRunning = false;
+
+  /// Whether the current scan already logged its first result (diagnostics).
+  bool _loggedFirstScanResult = false;
 
   /// Backoff for scan-driven reconnects after failed attempts.
   static const Duration _reconnectBackoffBase = Duration(seconds: 2);
@@ -284,7 +290,9 @@ class BLENotifier extends StateNotifier<BLEState> {
     final autoConnectCount = _devices.values.where((d) => d.autoConnect).length;
     _logger.d("Auto-connecting devices ($autoConnectCount / ${_devices.length}).");
 
-    await _startScan();
+    // Fresh scan: one left over from before (hot restart, or a scan Android
+    // throttled after ~30 min) may report "scanning" but deliver nothing.
+    await _startScan(restart: true);
 
     // Devices the OS is already connected to don't show up in scans. They
     // still need a regular connect() so the plugin attaches to them.
@@ -341,16 +349,23 @@ class BLENotifier extends StateNotifier<BLEState> {
     }
   }
 
-  Future<void> _startScan() async {
+  Future<void> _startScan({bool restart = false}) async {
     // Web can't scan in the background; devices are picked via pairWebDevice().
     if (kIsWeb) return;
     if (_availability != AvailabilityState.poweredOn) return;
     try {
-      // Android throttles frequent scan starts, so don't restart a running scan.
-      if (await UniversalBle.isScanning()) return;
+      // Android throttles frequent scan starts, so normally don't restart a
+      // running scan.
+      if (await UniversalBle.isScanning()) {
+        if (!restart) return;
+        _logger.d("Restarting running scan.");
+        await UniversalBle.stopScan();
+      }
+      _loggedFirstScanResult = false;
       await UniversalBle.startScan(
         scanFilter: ScanFilter(withNamePrefix: [bleScanNameFilter, dfuAdvertisedNamePrefix]),
       );
+      _logger.d("Scan started.");
     } catch (e) {
       _logger.e("startScan failed: $e");
     }
@@ -372,6 +387,10 @@ class BLENotifier extends StateNotifier<BLEState> {
     d.scantimeMs = DateTime.now().millisecondsSinceEpoch;
     _emit();
 
+    if (!_loggedFirstScanResult) {
+      _loggedFirstScanResult = true;
+      _logger.d("First scan result: ${d.name} - ${d.id} - ${result.rssi}dBm");
+    }
     _logger.t("Scan: ${d.name} - ${d.id} - ${result.rssi}dBm");
 
     // Auto-(re)connect whenever a wanted device reappears nearby.
@@ -504,14 +523,27 @@ class BLENotifier extends StateNotifier<BLEState> {
     _logger.d("Setting up ${_dbg(d)}...");
     d.backupPendingOnConnect = true;
     try {
-      await UniversalBle.discoverServices(d.id);
+      // Discovery can take several seconds on some Android phones, far longer
+      // than the global command timeout.
+      final sw = Stopwatch()..start();
+      await UniversalBle.discoverServices(d.id, timeout: _discoverTimeout);
+      _logger.d("Service discovery for ${_dbg(d)} took ${sw.elapsedMilliseconds} ms.");
       await UniversalBle.subscribeNotifications(d.id, _uartService, _uartRxNotifyChar);
-      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
-        await UniversalBle.requestMtu(d.id, _bleMtu);
-      }
     } catch (e) {
       _logger.e("Setup failed for ${_dbg(d)}: $e");
       return false;
+    }
+
+    // A bigger MTU is only an optimization. Some Android stacks report an
+    // error (e.g. status 4) even though an MTU was negotiated, so don't fail
+    // the connection over it.
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      try {
+        final mtu = await UniversalBle.requestMtu(d.id, _bleMtu);
+        _logger.d("MTU for ${_dbg(d)}: $mtu");
+      } catch (e) {
+        _logger.w("MTU request failed for ${_dbg(d)}, continuing: $e");
+      }
     }
 
     await _setupBatteryService(d);
