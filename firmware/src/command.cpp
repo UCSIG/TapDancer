@@ -73,9 +73,25 @@ struct cmd_task {
 };
 static volatile struct cmd_task g_pending_task;
 
+// Multi-app sync: after config changes, the configurations are pushed to the
+// other connected apps once no further change came in for this long.
+#define CMD_SYNC_DELAY_MS 300
+struct cmd_sync {
+    bool pending;       ///< Changes not yet pushed.
+    uint16_t skip_conn; ///< Sender of the changes, or invalid to push to everyone.
+    uint32_t due_ms;    ///< millis() at which to push.
+};
+static struct cmd_sync g_sync = {.pending = false, .skip_conn = BLE_CONN_HANDLE_INVALID, .due_ms = 0};
+
+// Connection pushed messages skip (the app that made the synced changes).
+static uint16_t g_send_skip_conn = BLE_CONN_HANDLE_INVALID;
+
 /* -------------------------------- FUNCTIONS ------------------------------- */
 /// Request a deferred operation.
 static void cmd_request_task(struct cmd_task task);
+
+/// Schedule pushing the configurations to the other connected apps.
+static void cmd_request_sync(void);
 
 /* --------------------------------- SETTERS -------------------------------- */
 /// Blink the device (no arguments).
@@ -159,6 +175,9 @@ static void cmd_G_INFO_get_information(const char* command);
 /// G#CFGS <load_settings_from_file:bool 0|1>
 static void cmd_G_CFGS_get_configurations(const char* command);
 
+/// Send all configurations as a reply to / push of @p command.
+static void cmd_send_configurations(const char* command);
+
 /// Get all BLE bondings (no arguments).
 /// G#BNDS
 static void cmd_G_BNDS_get_bondings(const char* command);
@@ -175,8 +194,12 @@ static void cmd_default(const char* command);
 static void cmd_send_ACK(const char* cmd, bool ack);
 
 /* ---------------------------- HELPER FUNCTIONS ---------------------------- */
-/// Send buffer in BLE MTU-sized chunks.
+/// Send buffer in BLE MTU-sized chunks: to the sender of the command being
+/// processed, or to all subscribed apps for pushed messages.
 static void cmd_send_chunked(const uint8_t* buf, size_t len);
+
+/// Send buffer in MTU-sized chunks to one connection.
+static void cmd_send_chunked_to(uint16_t conn_hdl, const uint8_t* buf, size_t len);
 
 /// Check snprintf result for buffer overflow.
 static bool cmd_check_snprintf(const char* cmd_name, int idx, size_t remaining_space);
@@ -284,7 +307,36 @@ static void cmd_send_ACK(const char* cmd, bool ack) {
     char cmd_ack[buf_len] = {0};
 
     snprintf(cmd_ack, buf_len, "$%s$~%s<%u>*\n", cmd, "ACK", ack);
-    ble_uart_write((uint8_t*)cmd_ack, strlen(cmd_ack));
+    cmd_send_chunked((uint8_t*)cmd_ack, strlen(cmd_ack));
+
+    // A config change: let the other connected apps know (see cmd_process_sync).
+    if (ack && strncmp(cmd, "S#CFG", 5) == 0) {
+        cmd_request_sync();
+    }
+}
+
+/* ---------------------------- MULTI-APP SYNC ----------------------------- */
+static void cmd_request_sync(void) {
+    uint16_t sender = ble_uart_reply_conn();
+    // Changes from several senders: tell everyone.
+    if (g_sync.pending && g_sync.skip_conn != sender) {
+        sender = BLE_CONN_HANDLE_INVALID;
+    }
+    g_sync.pending = true;
+    g_sync.skip_conn = sender;
+    g_sync.due_ms = millis() + CMD_SYNC_DELAY_MS;
+}
+
+void cmd_process_sync(void) {
+    if (!g_sync.pending || (int32_t)(millis() - g_sync.due_ms) < 0) {
+        return;
+    }
+    g_sync.pending = false;
+
+    // The sender already knows its own changes.
+    g_send_skip_conn = g_sync.skip_conn;
+    cmd_send_configurations("G#CFGS");
+    g_send_skip_conn = BLE_CONN_HANDLE_INVALID;
 }
 
 /* --------------------------------- SETTERS -------------------------------- */
@@ -840,6 +892,10 @@ static void cmd_G_CFGS_get_configurations(const char* command) {
         init_button_behaviour();
     }
 
+    cmd_send_configurations(command);
+}
+
+static void cmd_send_configurations(const char* command) {
     cmd_empty_buffer();
 
     // Copy the first settings.
@@ -1130,12 +1186,28 @@ void cmd_send_config(uint8_t config) {
 }
 
 static void cmd_send_chunked(const uint8_t* buf, size_t len) {
-    if (!ble_uart_connected()) {
+    // A reply goes to the sender of the command being processed only;
+    // pushed messages go to every connected app (except g_send_skip_conn).
+    uint16_t reply_conn = ble_uart_reply_conn();
+    if (reply_conn != BLE_CONN_HANDLE_INVALID) {
+        if (ble_uart_subscribed(reply_conn)) {
+            cmd_send_chunked_to(reply_conn, buf, len);
+        }
         return;
     }
 
+    uint16_t conns[BLE_MAX_CONNECTION];
+    uint8_t count = ble_uart_clients(conns, BLE_MAX_CONNECTION);
+    for (uint8_t i = 0; i < count; i++) {
+        if (conns[i] != g_send_skip_conn) {
+            cmd_send_chunked_to(conns[i], buf, len);
+        }
+    }
+}
+
+static void cmd_send_chunked_to(uint16_t conn_hdl, const uint8_t* buf, size_t len) {
     // [TODO] Make sending more reliable by sending the total length and checking for it in the app.
-    uint16_t mtu = ble_get_max_mtu();
+    uint16_t mtu = ble_uart_mtu(conn_hdl);
     if (mtu <= 3) {
         // Guard against an underflow/zero packet size, which would make the send
         // loop spin forever (write of 0 bytes "succeeds" without advancing).
@@ -1143,6 +1215,7 @@ static void cmd_send_chunked(const uint8_t* buf, size_t len) {
         return;
     }
     size_t max_mtu_packet_size = (size_t)(mtu - 3);
+    uint32_t send_start_ms = millis();
     size_t total_send_len = len;
     size_t packet_send_len = 0;
 
@@ -1161,7 +1234,7 @@ static void cmd_send_chunked(const uint8_t* buf, size_t len) {
         bool packet_sent = false;
         uint32_t packet_resend_count = 0;
         while (!packet_sent) {
-            size_t send_len = ble_uart_write(buf + cur_send_byte, packet_send_len);
+            size_t send_len = ble_uart_write(conn_hdl, buf + cur_send_byte, packet_send_len);
             if (send_len != packet_send_len) {
                 LOGT(MODULE_NAME, "%d/%d/%d/%d", cur_send_byte, total_send_len, packet_send_len, max_mtu_packet_size);
                 LOGE(MODULE_NAME,
@@ -1185,6 +1258,10 @@ static void cmd_send_chunked(const uint8_t* buf, size_t len) {
                 packet_sent = true;
             }
         }
+        if (!sent_successfully) {
+            // The rest would be garbage to the app without this packet.
+            break;
+        }
 
         packet_count++;
         cur_send_byte += packet_send_len;
@@ -1192,11 +1269,18 @@ static void cmd_send_chunked(const uint8_t* buf, size_t len) {
 
     LOGT(MODULE_NAME, "Sending %d B in %lu packets with max %d B each", len, packet_count, max_mtu_packet_size);
     if (total_resend_count > 0) {
-        LOGW(MODULE_NAME, "Resent %lu / %lu packets!", total_resend_count, packet_count);
+        LOGW(MODULE_NAME,
+             "[%u] Resent %lu / %lu packets, %lu B took %lu ms. Links:",
+             conn_hdl,
+             total_resend_count,
+             packet_count,
+             (uint32_t)len,
+             millis() - send_start_ms);
+        ble_print_link_params();
     }
 
     if (!sent_successfully) {
-        LOGE(MODULE_NAME, "Sending failed!");
+        LOGE(MODULE_NAME, "[%u] Sending failed!", conn_hdl);
     }
 }
 

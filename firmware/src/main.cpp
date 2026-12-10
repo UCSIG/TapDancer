@@ -280,19 +280,16 @@ void loop() {
     }
 
     // Parse incoming ble uart or serial uart messages.
-    if (ble_uart_available() || Serial.available()) {
-        while (ble_uart_available()) {
-            uint8_t ch;
-            ch = (uint8_t)ble_uart_read();
-            cmd_digest(ch);
-        }
-
-        while (Serial.available()) {
-            uint8_t ch;
-            ch = (uint8_t)Serial.read();
-            cmd_digest(ch);
-        }
+    // BLE lines are processed whole, each answered to its sender.
+    ble_uart_process(cmd_digest);
+    while (Serial.available()) {
+        uint8_t ch;
+        ch = (uint8_t)Serial.read();
+        cmd_digest(ch);
     }
+
+    // Tell other connected apps about config changes.
+    cmd_process_sync();
 
     /* --------------------------- DEFERRED FLASH --------------------------- */
     if (cmd_task_pending() && !any_button_pressed()) {

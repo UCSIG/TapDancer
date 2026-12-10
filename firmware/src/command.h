@@ -21,6 +21,10 @@
 /// Initialize the command system with the given settings pointer.
 void cmd_init(struct settings* settings_in);
 
+/// Push the configurations to the other connected apps once a burst of
+/// config changes is over. Call from the main loop.
+void cmd_process_sync(void);
+
 /// @return true if a deferred operation is pending.
 bool cmd_task_pending(void);
 

@@ -26,8 +26,35 @@ static BLEBas blebas;
 static struct settings* settings;
 
 // Connection handling.
-static int32_t g_uart_connection_handle = -1;
 static enum pairing_status g_pairing_state = PAIRING_IDLE;
+
+// UART routing. Several centrals can be connected at once, so incoming bytes
+// are assembled into lines per connection (in the Bluefruit callback task).
+#define UART_RX_LINE_LEN  128 ///< Longer lines are truncated (the parser takes 64).
+#define UART_RX_QUEUE_LEN 8   ///< Complete lines waiting for the main loop.
+struct uart_rx_line {
+    uint16_t conn_hdl;
+    uint16_t len;
+    char data[UART_RX_LINE_LEN];
+};
+
+// Partial lines per connection; only touched in the callback task.
+static struct uart_rx_line g_uart_rx_partial[BLE_MAX_CONNECTION];
+
+// Bumped on disconnect so a partial line of a previous connection with the
+// same handle is dropped. g_uart_rx_epoch_seen is only touched in the callback task.
+static volatile uint32_t g_uart_rx_epoch[BLE_MAX_CONNECTION];
+static uint32_t g_uart_rx_epoch_seen[BLE_MAX_CONNECTION];
+
+// epoch + 1 of the connection that last sent UART data (0: never). A bonded
+// central restores its UART subscription on every reconnect even with no app
+// running (e.g. a PC that only uses HID), so only connections that sent a
+// command count as apps and get pushed messages.
+static volatile uint32_t g_uart_client_epoch[BLE_MAX_CONNECTION];
+static QueueHandle_t g_uart_rx_queue = NULL;
+
+// Sender of the line being processed by the main loop, or invalid.
+static uint16_t g_uart_reply_conn = BLE_CONN_HANDLE_INVALID;
 
 // Keypress handling.
 static hid_keyboard_report_t g_keyboard_report;
@@ -46,6 +73,7 @@ static void ble_pair_complete_cb(uint16_t conn_hdl, uint8_t auth_status);
 static void ble_secured_conn_cb(uint16_t conn_hdl);
 static void ble_stop_advertising_cb(void);
 static void uart_notify_cb(uint16_t conn_hdl, bool enabled);
+static void uart_rx_cb(uint16_t conn_hdl);
 
 void ble_init(const char* ble_name, struct settings* settings_in) {
     // Store pointer to main settings locally.
@@ -53,9 +81,13 @@ void ble_init(const char* ble_name, struct settings* settings_in) {
 
     // General ble initializations.
     Bluefruit.autoConnLed(false);
-    Bluefruit.configPrphConn(247, 6, 2, BLE_GATTC_WRITE_CMD_TX_QUEUE_SIZE_DEFAULT);
+
+    // Event length (1.25 ms units) is the radio time reserved per connection and connection interval (11.25 ms).
+    Bluefruit.configPrphConn(247, BLE_EVENT_LENGTH, BLE_HVN_QUEUE_SIZE, BLE_GATTC_WRITE_CMD_TX_QUEUE_SIZE_DEFAULT);
     Bluefruit.setTxPower(settings->ble_config.tx_power); // Check bluefruit.h for supported values
-    Bluefruit.begin(DEFAULT_BLE_MAX_CONNECTIONS, 0);
+    if (!Bluefruit.begin(DEFAULT_BLE_MAX_CONNECTIONS, 0)) {
+        LOGE(MODULE_NAME, "Bluefruit.begin() failed!");
+    }
 
     // Peripheral stuff.
     /* Set connection interval (min, max) to your perferred value.
@@ -93,6 +125,10 @@ void ble_init(const char* ble_name, struct settings* settings_in) {
     // Find out when the central enables notifications on these characteristics.
     bleuart.setNotifyCallback(uart_notify_cb);
 
+    // Assemble incoming UART data per connection (see uart_rx_cb).
+    g_uart_rx_queue = xQueueCreate(UART_RX_QUEUE_LEN, sizeof(struct uart_rx_line));
+    bleuart.setRxCallback(uart_rx_cb);
+
     // Start BLE HID service.
     blehid.begin();
 
@@ -111,7 +147,38 @@ void ble_init(const char* ble_name, struct settings* settings_in) {
 
 static void uart_notify_cb(uint16_t conn_hdl, bool enabled) {
     LOGD(MODULE_NAME, "[%lu] UART notifications %s", conn_hdl, enabled ? "enabled" : "disabled");
-    g_uart_connection_handle = enabled ? conn_hdl : -1;
+}
+
+/// Runs in the Bluefruit callback task right after one write of @p conn_hdl
+/// was put into the shared RX FIFO, so everything in the FIFO is from it.
+static void uart_rx_cb(uint16_t conn_hdl) {
+    if (conn_hdl >= BLE_MAX_CONNECTION || g_uart_rx_queue == NULL) {
+        while (bleuart.available()) {
+            bleuart.read();
+        }
+        return;
+    }
+
+    struct uart_rx_line* line = &g_uart_rx_partial[conn_hdl];
+    uint32_t epoch = g_uart_rx_epoch[conn_hdl];
+    if (g_uart_rx_epoch_seen[conn_hdl] != epoch) {
+        g_uart_rx_epoch_seen[conn_hdl] = epoch;
+        line->len = 0;
+    }
+    g_uart_client_epoch[conn_hdl] = epoch + 1;
+
+    while (bleuart.available()) {
+        char ch = (char)bleuart.read();
+        if (ch == '\n') {
+            line->conn_hdl = conn_hdl;
+            if (xQueueSend(g_uart_rx_queue, line, 0) != pdTRUE) {
+                LOGW(MODULE_NAME, "[%u] UART RX queue full, command dropped", conn_hdl);
+            }
+            line->len = 0;
+        } else if (line->len < UART_RX_LINE_LEN) {
+            line->data[line->len++] = ch;
+        }
+    }
 }
 
 void ble_connect_cb(uint16_t conn_handle) {
@@ -143,9 +210,9 @@ void ble_restart_advertising(uint16_t timeout) {
 void ble_disconnect_cb(uint16_t conn_handle, uint8_t reason) {
     LOGI(MODULE_NAME, "[%lu] Disconnected, reason = 0x%02X", conn_handle, reason);
 
-    // If the disconnected device is the one with uart notifications enabled, reset the handle.
-    if (g_uart_connection_handle == conn_handle) {
-        g_uart_connection_handle = -1;
+    // Drop any partial UART line of this connection.
+    if (conn_handle < BLE_MAX_CONNECTION) {
+        g_uart_rx_epoch[conn_handle]++;
     }
 
     ble_restart_advertising(0);
@@ -485,27 +552,58 @@ bool ble_bdata_skip_field(File* file) {
 }
 
 void ble_notify_battery(uint8_t battery_level) {
-    blebas.notify(battery_level);
-}
-
-int ble_uart_available(void) {
-    return bleuart.available();
-}
-
-int ble_uart_read(void) {
-    return bleuart.read();
-}
-
-bool ble_uart_connected(void) {
-    return g_uart_connection_handle != -1;
-}
-
-size_t ble_uart_write(const uint8_t* content, size_t len) {
-    if (g_uart_connection_handle == -1) {
-        LOGD(MODULE_NAME, "No UART connection.");
-        return 0;
+    // blebas.notify(level) only reaches the most recent connection.
+    for (uint16_t conn_hdl = 0; conn_hdl < BLE_MAX_CONNECTION; conn_hdl++) {
+        if (ble_is_connected(conn_hdl)) {
+            blebas.notify(conn_hdl, battery_level);
+        }
     }
-    return bleuart.write(g_uart_connection_handle, content, len);
+}
+
+void ble_uart_process(void (*digest)(char)) {
+    if (g_uart_rx_queue == NULL) {
+        return;
+    }
+    struct uart_rx_line line;
+    while (xQueueReceive(g_uart_rx_queue, &line, 0) == pdTRUE) {
+        g_uart_reply_conn = line.conn_hdl;
+        for (uint16_t i = 0; i < line.len; i++) {
+            digest(line.data[i]);
+        }
+        digest('\n');
+        g_uart_reply_conn = BLE_CONN_HANDLE_INVALID;
+    }
+}
+
+uint16_t ble_uart_reply_conn(void) {
+    return g_uart_reply_conn;
+}
+
+bool ble_uart_subscribed(uint16_t conn_hdl) {
+    return conn_hdl < BLE_MAX_CONNECTION && ble_is_connected(conn_hdl) && bleuart.notifyEnabled(conn_hdl);
+}
+
+bool ble_uart_is_client(uint16_t conn_hdl) {
+    return ble_uart_subscribed(conn_hdl) && g_uart_client_epoch[conn_hdl] == g_uart_rx_epoch[conn_hdl] + 1;
+}
+
+uint8_t ble_uart_clients(uint16_t* conn_hdls, uint8_t max) {
+    uint8_t count = 0;
+    for (uint16_t conn_hdl = 0; conn_hdl < BLE_MAX_CONNECTION && count < max; conn_hdl++) {
+        if (ble_uart_is_client(conn_hdl)) {
+            conn_hdls[count++] = conn_hdl;
+        }
+    }
+    return count;
+}
+
+uint16_t ble_uart_mtu(uint16_t conn_hdl) {
+    BLEConnection* connection = Bluefruit.Connection(conn_hdl);
+    return connection ? connection->getMtu() : 0;
+}
+
+size_t ble_uart_write(uint16_t conn_hdl, const uint8_t* content, size_t len) {
+    return bleuart.write(conn_hdl, content, len);
 }
 
 void ble_print_connected_devices(void) {
@@ -517,6 +615,27 @@ void ble_print_connected_devices(void) {
         }
         Bluefruit.Connection(conn_hdl)->getPeerName(central_name, sizeof(central_name));
         LOGI(MODULE_NAME, "  [%u] %s", conn_hdl, central_name);
+    }
+}
+
+void ble_print_link_params(void) {
+    for (uint16_t conn_hdl = 0; conn_hdl < BLE_MAX_CONNECTION; conn_hdl++) {
+        if (!ble_is_connected(conn_hdl)) {
+            continue;
+        }
+        BLEConnection* c = Bluefruit.Connection(conn_hdl);
+        uint16_t interval = c->getConnectionInterval(); // 1.25 ms units
+        LOGW(MODULE_NAME,
+             "  [%u] interval %u.%02u ms, latency %u, MTU %u, data length %u, PHY %u, UART %s%s",
+             conn_hdl,
+             (interval * 125) / 100,
+             (interval * 125) % 100,
+             c->getSlaveLatency(),
+             c->getMtu(),
+             c->getDataLength(),
+             c->getPHY(),
+             ble_uart_subscribed(conn_hdl) ? "subscribed" : "no",
+             ble_uart_is_client(conn_hdl) ? ", app" : "");
     }
 }
 

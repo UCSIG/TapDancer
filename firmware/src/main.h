@@ -27,7 +27,7 @@
 #include <stdint.h>
 
 /* ---------------------------- FIRMWARE SETTINGS --------------------------- */
-#define SOFTWARE_VERSION                           "1.5.0." BUILD_COUNT_STR
+#define SOFTWARE_VERSION                           "1.5.1." BUILD_COUNT_STR
 #define HARDWARE_REVISION                          "1.0.0"
 
 /* -------------------------------- SETTINGS -------------------------------- */
@@ -85,6 +85,14 @@
 
 /// [OPT] Interval after which the connection is closed if not in range in ms.
 #define BLE_SUPERVISION_TIMEOUT_MS                 ((uint32_t)1500)
+
+/// [OPT] Radio time reserved per connection and connection event, in 1.25 ms units.
+#define BLE_EVENT_LENGTH                           6
+
+/// [OPT] Notifications the SoftDevice queues per connection. Sending blocks
+/// while the queue is full. Costs SoftDevice RAM per connection: raising it
+/// may need more RAM than the linker script reserves for the SoftDevice.
+#define BLE_HVN_QUEUE_SIZE                         2
 
 /// [OPT] Interval of sending battery level to server in ms.
 #define BLE_BATTERY_NOTIFY_INTERVAL_MS             ((uint32_t)2000)
