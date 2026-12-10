@@ -108,6 +108,15 @@ class UserConfig {
     this.inUse = false,
   }) : configName = configName.length > maxConfigNameLen ? configName.substring(0, maxConfigNameLen) : configName;
 
+  /// Auto-off time for display, e.g. "Always on", "15 min", "1 min 30 s", "45 s".
+  String get autoOffLabel {
+    if (timeAutoOffS == 0) return 'Always on';
+    final min = timeAutoOffS ~/ 60;
+    final s = timeAutoOffS % 60;
+    if (min == 0) return '$s s';
+    return s == 0 ? '$min min' : '$min min $s s';
+  }
+
   Map<String, dynamic> toJson() => {
         'configName': configName,
         'timeAutoOffS': timeAutoOffS,

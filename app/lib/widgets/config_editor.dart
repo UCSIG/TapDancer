@@ -202,7 +202,7 @@ class _ConfigEditorState extends ConsumerState<ConfigEditor> {
 
   /* -------------------------------- HEADER -------------------------------- */
   Widget _buildHeader() {
-    final autoOff = _config.timeAutoOffS == 0 ? 'Always on' : '${_config.timeAutoOffS ~/ 60} min${_config.timeAutoOffS % 60 > 0 ? ' ${_config.timeAutoOffS % 60} s' : ''}';
+    final autoOff = _config.autoOffLabel;
 
     return Padding(
       padding: const EdgeInsets.only(

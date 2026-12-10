@@ -142,6 +142,8 @@ class _ConfigScreenState extends ConsumerState<ConfigScreen> {
                 onSelected: (value) {
                   if (value == 'import') {
                     _importConfig(deviceSettings!);
+                  } else if (value == 'exportOne') {
+                    _exportPicked(deviceSettings!);
                   } else if (value == 'exportAll') {
                     _exportAll(deviceSettings!);
                   } else if (value == 'restoreBackup') {
@@ -156,6 +158,14 @@ class _ConfigScreenState extends ConsumerState<ConfigScreen> {
                     child: ListTile(
                       leading: Icon(Icons.file_download_outlined),
                       title: Text('Import configuration'),
+                      contentPadding: EdgeInsets.zero,
+                    ),
+                  ),
+                  const PopupMenuItem(
+                    value: 'exportOne',
+                    child: ListTile(
+                      leading: Icon(Icons.file_upload_outlined),
+                      title: Text('Export configuration'),
                       contentPadding: EdgeInsets.zero,
                     ),
                   ),
@@ -319,6 +329,7 @@ class _ConfigScreenState extends ConsumerState<ConfigScreen> {
               padding: const EdgeInsets.only(bottom: AppSizing.paddingMedium),
               child: _buildConfigCard(
                 name: configs[i].configName,
+                autoOff: configs[i].autoOffLabel,
                 bindings: _configSummary(configs[i]),
                 isActive: _configIdx == i,
                 index: i,
@@ -703,6 +714,54 @@ class _ConfigScreenState extends ConsumerState<ConfigScreen> {
     );
   }
 
+  /// Lets the user choose one in-use config to export, then exports it.
+  Future<void> _exportPicked(DeviceSettings settings) async {
+    final indices = [
+      for (int i = 0; i < settings.configs.length; i++)
+        if (settings.configs[i].inUse) i,
+    ];
+    if (indices.isEmpty) {
+      _showSnack('No configurations to export.');
+      return;
+    }
+
+    final index = await showDialog<int>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Select configuration to export'),
+        content: SizedBox(
+          width: 320,
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              for (final i in indices)
+                ListTile(
+                  dense: true,
+                  leading: CircleAvatar(
+                    radius: 14,
+                    backgroundColor: i == _configIdx ? AppColor.primary : AppColor.surfaceTertiary,
+                    child: Text(
+                      '${i + 1}',
+                      style: AppTextStyles.caption.copyWith(
+                        color: i == _configIdx ? Colors.white : AppColor.textSecondary,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  title: Text(settings.configs[i].configName),
+                  onTap: () => Navigator.pop(ctx, i),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('Cancel')),
+        ],
+      ),
+    );
+    if (index != null) await _exportSingle(index);
+  }
+
   /// Generic yes/no confirmation dialog. Returns true if confirmed.
   Future<bool?> _confirm({required String title, required String message, required String confirmLabel}) {
     return showDialog<bool>(
@@ -786,6 +845,7 @@ class _ConfigScreenState extends ConsumerState<ConfigScreen> {
 
   Widget _buildConfigCard({
     required String name,
+    String? autoOff,
     List<List<MapEntry<int, String>>> bindings = const [],
     bool isActive = false,
     int index = 0,
@@ -844,18 +904,25 @@ class _ConfigScreenState extends ConsumerState<ConfigScreen> {
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
-                GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => _exportSingle(index),
-                  child: Padding(
-                    padding: const EdgeInsets.all(AppSizing.paddingXSmall),
-                    child: Icon(
-                      Icons.file_upload_outlined,
-                      size: AppSizing.iconLarge,
-                      color: AppColor.textTertiary,
+                // Auto-off time at a glance.
+                if (autoOff != null)
+                  Padding(
+                    padding: const EdgeInsets.only(left: AppSizing.paddingSmall, right: AppSizing.paddingXSmall),
+                    child: Tooltip(
+                      message: 'Auto-off',
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.power_settings_new, size: AppSizing.iconSmall, color: AppColor.textTertiary),
+                          const SizedBox(width: 2),
+                          Text(
+                            autoOff,
+                            style: AppTextStyles.caption.copyWith(color: AppColor.textTertiary),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
-                ),
                 GestureDetector(
                   behavior: HitTestBehavior.opaque,
                   onTap: () => setState(() => _zoomedConfigIdx = index),
