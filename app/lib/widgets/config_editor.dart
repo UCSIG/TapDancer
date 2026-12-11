@@ -9,6 +9,7 @@ import 'package:tapdancer/utils/app_theme.dart';
 import 'package:tapdancer/utils/ble_command.dart';
 import 'package:tapdancer/utils/ble_hid.dart';
 import 'package:tapdancer/widgets/app_container.dart';
+import 'package:tapdancer/widgets/last_input.dart';
 
 /// Normal (keyboard) vs consumer (media) key.
 enum KeyType { normal, consumer }
@@ -291,37 +292,12 @@ class _ConfigEditorState extends ConsumerState<ConfigEditor> {
   }
 
   /* ------------------------------ LAST INPUT ------------------------------ */
-  /// Subtle live readout of the most recent button event pushed by the device,
-  /// resolved against the config being edited so the user can confirm which
-  /// button/click was detected and what it currently fires.
+  /// Last button event, resolved against the config being edited.
   Widget _buildLastInput(LastKeyEvent? event) {
     if (event == null) return const SizedBox.shrink();
-
-    const clickLabels = ['Single click', 'Double click', 'Triple click', 'Long press'];
-    final detail = event.click != null ? clickLabels[event.click!.index] : (event.pressed == true ? 'Pressed' : 'Released');
-    final color = event.click != null ? AppColor.clickType[event.click!.index] : AppColor.primary;
-
-    // Press/release events fire the single-click binding on the firmware, so
-    // resolve those to single click.
-    final clickIndex = (event.click ?? ClickType.single).index;
-    final resolved = hidReportLabel(_config.buttonConfigs[event.button.index].keycodes[clickIndex]);
-
     return Padding(
       padding: const EdgeInsets.fromLTRB(AppSizing.paddingMedium, 0, AppSizing.paddingMedium, AppSizing.paddingSmall),
-      child: Row(
-        children: [
-          Icon(Icons.radio_button_checked, size: AppSizing.iconSmall, color: color),
-          const SizedBox(width: AppSizing.paddingSmall),
-          Text('Last input: ', style: AppTextStyles.caption.copyWith(color: AppColor.textSecondary)),
-          Expanded(
-            child: Text(
-              'Button ${event.button.index + 1} · $detail → $resolved',
-              style: AppTextStyles.caption.copyWith(color: color, fontWeight: FontWeight.w600),
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-        ],
-      ),
+      child: LastInput(event: event, config: _config),
     );
   }
 

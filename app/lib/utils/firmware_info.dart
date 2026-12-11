@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:tapdancer/models/tapdancer_device.dart';
 import 'package:tapdancer/providers/ble_provider.dart';
 
 /// Flutter asset keys for the bundled DFU package and its version manifest,
@@ -47,7 +48,12 @@ String _semanticVersion(String v) => v.split('.').take(3).join('.');
 /// unknown (so we never nag without solid information).
 bool firmwareUpdateAvailable({required String? installed, required String? bundled}) {
   if (installed == null || installed.isEmpty) return false;
+
+  // Placeholder until the device reported its version (e.g. while connecting).
+  if (installed == TapDancerDevice.defaultInfo()['SOFT_VER']) return false;
+
   if (bundled == null || bundled.isEmpty) return false;
+
   return compareFirmwareVersions(_semanticVersion(bundled), _semanticVersion(installed)) > 0;
 }
 

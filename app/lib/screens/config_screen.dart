@@ -15,6 +15,7 @@ import 'package:tapdancer/widgets/app_bar.dart';
 import 'package:tapdancer/widgets/app_container.dart';
 import 'package:tapdancer/widgets/config_editor.dart';
 import 'package:tapdancer/widgets/gradient_scaffold.dart';
+import 'package:tapdancer/widgets/last_input.dart';
 import 'package:tapdancer/providers/ble_provider.dart';
 import 'package:tapdancer/widgets/device_selector.dart';
 import 'package:tapdancer/widgets/misellaneous.dart';
@@ -286,48 +287,14 @@ class _ConfigScreenState extends ConsumerState<ConfigScreen> {
     );
   }
 
-  /// A subtle live readout of the most recent button event pushed by the
-  /// device, so the user can confirm which button/click was detected.
+  /// Last button event, resolved against the active config.
   Widget _buildLastInput(LastKeyEvent? event) {
     if (event == null) return const SizedBox.shrink();
-
-    const clickLabels = ['Single click', 'Double click', 'Triple click', 'Long press'];
-    final detail = event.click != null ? clickLabels[event.click!.index] : (event.pressed == true ? 'Pressed' : 'Released');
-    final color = event.click != null ? AppColor.clickType[event.click!.index] : AppColor.primary;
-
-    // Resolve the event to the keycode bound for it in the active config. Click
-    // events use their own click type; press/release events fire the
-    // single-click keycode on the firmware, so resolve those to single click.
-    String? resolved;
-    if (deviceSettings != null) {
-      final clickIndex = (event.click ?? ClickType.single).index;
-      resolved = hidReportLabel(
-        deviceSettings!.configs[_configIdx].buttonConfigs[event.button.index].keycodes[clickIndex],
-      );
-    }
-
     return Padding(
-      padding: const EdgeInsets.symmetric(
-        horizontal: AppSizing.paddingXLarge,
-        vertical: AppSizing.paddingXSmall,
-      ),
-      child: Row(
-        children: [
-          Icon(Icons.radio_button_checked, size: AppSizing.iconSmall, color: color),
-          const SizedBox(width: AppSizing.paddingSmall),
-          Text(
-            'Last input: ',
-            style: AppTextStyles.caption.copyWith(color: AppColor.textSecondary),
-          ),
-          Expanded(
-            child: Text(
-              'Button ${event.button.index + 1} · $detail'
-              '${resolved != null ? ' → $resolved' : ''}',
-              style: AppTextStyles.caption.copyWith(color: color, fontWeight: FontWeight.w600),
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-        ],
+      padding: const EdgeInsets.symmetric(horizontal: AppSizing.paddingXLarge, vertical: AppSizing.paddingXSmall),
+      child: Align(
+        alignment: Alignment.centerLeft,
+        child: LastInput(event: event, config: deviceSettings?.configs[_configIdx]),
       ),
     );
   }
