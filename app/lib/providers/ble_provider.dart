@@ -139,6 +139,9 @@ class BLENotifier extends StateNotifier<BLEState> {
   /// don't start overlapping passes.
   bool _autoConnectRunning = false;
 
+  /// How long startup waits for sightings to order devices by distance.
+  static const Duration _autoConnectScanWindow = Duration(seconds: 3);
+
   /// Whether the current scan already logged its first result (diagnostics).
   bool _loggedFirstScanResult = false;
 
@@ -326,9 +329,26 @@ class BLENotifier extends StateNotifier<BLEState> {
         _logger.e("getSystemDevices failed: $e");
       }
 
-    // Snapshot: callbacks may mutate the map.
-    for (final d in _devices.values.toList()) {
-      if (!d.autoConnect && !systemIds.contains(d.id.toLowerCase())) continue;
+    // Connect one device at a time, closest first.
+    bool wanted(TapDancerDevice d) => !d.connected && (d.autoConnect || systemIds.contains(d.id.toLowerCase()));
+    bool seen(TapDancerDevice d) =>
+        systemIds.contains(d.id.toLowerCase()) ||
+        DateTime.now().millisecondsSinceEpoch - d.scantimeMs < bleScanResultMaxAgeMs;
+
+    // Wait until every wanted device was seen, or the window is over.
+    final deadline = DateTime.now().add(_autoConnectScanWindow);
+    while (DateTime.now().isBefore(deadline) && !_devices.values.where(wanted).every(seen)) {
+      await Future.delayed(const Duration(milliseconds: 200));
+    }
+
+    final candidates = _devices.values.where((d) => wanted(d) && seen(d)).toList()
+      ..sort((a, b) => b.rssi.compareTo(a.rssi));
+    if (candidates.isEmpty) {
+      _logger.d("No wanted device in range.");
+      return;
+    }
+    for (final d in candidates) {
+      _logger.d("Auto-connecting ${_dbg(d)} (${d.rssi} dBm).");
       await connectDevice(d.id);
     }
 
@@ -411,11 +431,13 @@ class BLENotifier extends StateNotifier<BLEState> {
     }
     _logger.t("Scan: ${d.name} - ${d.id} - ${result.rssi}dBm");
 
-    // Auto-(re)connect whenever a wanted device reappears nearby.
-    if (d.autoConnect && d.reconnect && !d.connected && !d.setupOngoing) {
+    // Auto-(re)connect a wanted device when it reappears, one connection attempt at a time.
+    if (d.autoConnect && d.reconnect && !d.connected && !_autoConnectRunning && !_anyConnecting()) {
       reconnectDevice(d.id);
     }
   }
+
+  bool _anyConnecting() => _devices.values.any((d) => d.setupOngoing);
 
   void _onConnectionChange(BleConnectionChange change) {
     final deviceId = change.deviceId;
