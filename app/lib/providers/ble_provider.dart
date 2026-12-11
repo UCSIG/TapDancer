@@ -113,6 +113,7 @@ class BLENotifier extends StateNotifier<BLEState> {
   AvailabilityState _availability = AvailabilityState.unknown;
   Timer? _autoOffTimer;
   Timer? _rssiTimer;
+  Timer? _scanRenewTimer;
 
   // Ble service and characteristic ids.
   static const String _uartService = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
@@ -141,6 +142,12 @@ class BLENotifier extends StateNotifier<BLEState> {
   /// Whether the current scan already logged its first result (diagnostics).
   bool _loggedFirstScanResult = false;
 
+  /// When the running scan was started, to renew it before Android stops
+  /// delivering its results (~30 min).
+  DateTime? _scanStartedAt;
+  static const Duration _scanMaxAge = Duration(minutes: 20);
+  static const Duration _scanRenewInterval = Duration(minutes: 5);
+
   /// Backoff for scan-driven reconnects after failed attempts.
   static const Duration _reconnectBackoffBase = Duration(seconds: 2);
   static const Duration _reconnectBackoffMax = Duration(seconds: 60);
@@ -162,6 +169,7 @@ class BLENotifier extends StateNotifier<BLEState> {
   void dispose() {
     _autoOffTimer?.cancel();
     _rssiTimer?.cancel();
+    _scanRenewTimer?.cancel();
     super.dispose();
   }
 
@@ -215,6 +223,11 @@ class BLENotifier extends StateNotifier<BLEState> {
       const Duration(milliseconds: periodicRssiReadMs),
       (_) => _refreshRssi(),
     );
+
+    // _startScan only restarts a scan once it is older than [_scanMaxAge].
+    _scanRenewTimer = Timer.periodic(_scanRenewInterval, (_) {
+      if (_availability == AvailabilityState.poweredOn && !_autoConnectRunning) _startScan();
+    });
   }
 
   /// Resumes auto-connect when BLE powers back on.
@@ -357,14 +370,19 @@ class BLENotifier extends StateNotifier<BLEState> {
       // Android throttles frequent scan starts, so normally don't restart a
       // running scan.
       if (await UniversalBle.isScanning()) {
-        if (!restart) return;
-        _logger.d("Restarting running scan.");
+        // Android silently stops delivering results of a scan running for
+        // ~30 min while still reporting it as running: renew it before that.
+        final started = _scanStartedAt;
+        final aged = started != null && DateTime.now().difference(started) > _scanMaxAge;
+        if (!restart && !aged) return;
+        _logger.d("Restarting running scan${aged ? ' (aged)' : ''}.");
         await UniversalBle.stopScan();
       }
       _loggedFirstScanResult = false;
       await UniversalBle.startScan(
         scanFilter: ScanFilter(withNamePrefix: [bleScanNameFilter, dfuAdvertisedNamePrefix]),
       );
+      _scanStartedAt = DateTime.now();
       _logger.d("Scan started.");
     } catch (e) {
       _logger.e("startScan failed: $e");
@@ -504,6 +522,11 @@ class BLENotifier extends StateNotifier<BLEState> {
   /// Waits for a fresh scan sighting so we only connect to devices in range.
   Future<ConnectErrors> _checkScanResult(TapDancerDevice d) async {
     final start = DateTime.now().millisecondsSinceEpoch;
+    // No recent sighting: the scan may have stopped delivering results (or
+    // never ran, e.g. after a manual disconnect), so start a fresh one.
+    if (start - d.scantimeMs > bleScanResultMaxAgeMs) {
+      await _startScan(restart: true);
+    }
     while (DateTime.now().millisecondsSinceEpoch - d.scantimeMs > bleScanResultMaxAgeMs) {
       if (DateTime.now().millisecondsSinceEpoch - start > bleScanWaitTimeoutMs) {
         return ConnectErrors.scanTimeout;
