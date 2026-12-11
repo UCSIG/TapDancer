@@ -907,12 +907,15 @@ class BLENotifier extends StateNotifier<BLEState> {
     }
   }
 
-  /// Parses `G#CONS`: parallel DEV / MAC / BND lists, aligned by index.
+  /// Parses `G#CONS`: parallel DEV / MAC / BND / HID / APP / ME lists, aligned by index.
   List<DeviceConnection> _parseConnections(Map<String, dynamic> r) {
     List<String> asList(dynamic v) => (v is List) ? v.map((e) => e.toString()).toList() : const [];
     final names = asList(r['DEV']);
     final macs = asList(r['MAC']);
     final bonds = asList(r['BND']);
+    final hids = asList(r['HID']);
+    final apps = asList(r['APP']);
+    final mes = asList(r['ME']);
 
     return [
       for (int i = 0; i < names.length; i++)
@@ -920,6 +923,9 @@ class BLENotifier extends StateNotifier<BLEState> {
           name: names[i],
           mac: i < macs.length ? macs[i] : '',
           bonded: i < bonds.length && bonds[i] == '1',
+          hid: i < hids.length && hids[i] == '1',
+          app: i < apps.length && apps[i] == '1',
+          me: i < mes.length && mes[i] == '1',
         ),
     ];
   }

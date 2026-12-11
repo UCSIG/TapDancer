@@ -26,10 +26,22 @@ class DeviceConnection {
   final String mac;
   final bool bonded;
 
+  /// Receives the key presses (connected as keyboard).
+  final bool hid;
+
+  /// Runs the TapDancer app.
+  final bool app;
+
+  /// This app's own connection.
+  final bool me;
+
   const DeviceConnection({
     required this.name,
     required this.mac,
     required this.bonded,
+    this.hid = false,
+    this.app = false,
+    this.me = false,
   });
 }
 
@@ -101,6 +113,14 @@ class TapDancerDevice {
 
   /// Hosts currently connected to the device (from the last `G#CONS` request).
   List<DeviceConnection> connections;
+
+  /// This app's own connection, if the firmware reports it.
+  DeviceConnection? get ownConnection {
+    for (final c in connections) {
+      if (c.me) return c;
+    }
+    return null;
+  }
 
   /// True from the start of a connect+setup until the first configuration is
   /// fetched, so the auto-backup fires exactly once per connection (and not on

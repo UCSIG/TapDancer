@@ -277,6 +277,7 @@ class _ConfigScreenState extends ConsumerState<ConfigScreen> {
       child: DeviceSelector(
         showLabel: false,
         showSignal: true,
+        showHid: true,
         onRefreshConfig: () {
           setState(() {
             // Allow the config to be updated again.
@@ -838,9 +839,8 @@ class _ConfigScreenState extends ConsumerState<ConfigScreen> {
     for (var i = 0; i < entries.length; i++) {
       final click = entries[i].key;
       if (i > 0) {
-        // Breakable before the dot, not after it, so a wrapped line starts
-        // with "·" instead of the previous line ending with it.
-        spans.add(TextSpan(text: '  ·  ', style: AppTextStyles.caption.copyWith(color: AppColor.textTertiary)));
+        // Plain spaces between entries; lines wrap only here.
+        spans.add(TextSpan(text: '    ', style: AppTextStyles.caption));
       }
       spans.add(TextSpan(
         text: _clickAbbrev[click],

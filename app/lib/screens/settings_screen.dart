@@ -594,15 +594,34 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         ],
                       ),
                     ),
-                    if (c.bonded)
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: AppSizing.paddingSmall, vertical: 2),
-                        decoration: AppContainer.statusBadge(AppColor.success),
-                        child: Text('Bonded', style: AppTextStyles.bodySmall.copyWith(color: AppColor.success)),
-                      ),
+                    if (c.me) _hostBadge(null, 'This device', AppColor.textSecondary),
+                    // Same status as the config header: keyboard, else control only.
+                    if (c.hid)
+                      _hostBadge(Icons.keyboard_outlined, 'Keyboard', AppColor.primary)
+                    else if (c.app)
+                      _hostBadge(Icons.tune, 'Control', AppColor.textSecondary),
+                    if (c.bonded) _hostBadge(null, 'Bonded', AppColor.success),
                   ],
                 ),
               ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Small colored badge for a connected host's role.
+  Widget _hostBadge(IconData? icon, String label, Color color) {
+    return Padding(
+      padding: const EdgeInsets.only(left: AppSizing.paddingXSmall),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: AppSizing.paddingSmall, vertical: 2),
+        decoration: AppContainer.statusBadge(color),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (icon != null) ...[Icon(icon, size: 12, color: color), const SizedBox(width: 3)],
+            Text(label, style: AppTextStyles.bodySmall.copyWith(color: color)),
           ],
         ),
       ),

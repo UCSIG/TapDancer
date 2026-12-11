@@ -49,12 +49,16 @@ bool handleDeviceAction(WidgetRef ref, String deviceId, String value) {
 class DeviceSelector extends ConsumerWidget {
   final bool showLabel;
   final bool showSignal;
+
+  /// Shows whether this app also receives the key presses.
+  final bool showHid;
   final void Function()? onRefreshConfig;
 
   const DeviceSelector({
     super.key,
     this.showLabel = true,
     this.showSignal = false,
+    this.showHid = false,
     this.onRefreshConfig,
   });
 
@@ -131,6 +135,10 @@ class DeviceSelector extends ConsumerWidget {
           const SizedBox(width: AppSizing.paddingMedium),
           _batteryChip(device!.batteryLevel!),
         ],
+        if (showHid && device?.ownConnection != null) ...[
+          const SizedBox(width: AppSizing.paddingMedium),
+          _hidChip(device!.ownConnection!.hid),
+        ],
 
         // Push the actions to the right edge.
         const Spacer(),
@@ -146,6 +154,25 @@ class DeviceSelector extends ConsumerWidget {
           },
         ),
       ],
+    );
+  }
+
+  /// Whether this app also receives the key presses or only controls the device.
+  Widget _hidChip(bool hid) {
+    final color = hid ? AppColor.primary : AppColor.textSecondary;
+    return Tooltip(
+      message: hid ? 'This device receives the key presses' : 'Connected for configuration only, no key presses',
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(hid ? Icons.keyboard_outlined : Icons.tune, size: AppSizing.iconSmall, color: color),
+          const SizedBox(width: 4),
+          Text(
+            hid ? 'Keyboard' : 'Control',
+            style: AppTextStyles.caption.copyWith(color: color, fontWeight: FontWeight.w600),
+          ),
+        ],
+      ),
     );
   }
 
