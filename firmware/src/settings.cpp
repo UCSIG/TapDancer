@@ -24,6 +24,10 @@ using namespace Adafruit_LittleFS_Namespace;
 // Settings object.
 static struct settings settings;
 
+// Saved state, written to flash by settings_flush().
+static struct settings g_saved;
+static bool g_saved_dirty = false;
+
 // NVM storage.
 static File g_file(InternalFS);
 
@@ -46,6 +50,8 @@ static void
 settings_set_consumer_key(uint8_t config_num, enum buttons button, enum click_type click_type, uint16_t usage_code);
 
 static crc_t settings_calculate_crc(uint8_t* array, size_t len);
+static bool settings_load(void);
+static bool settings_write_file(struct settings* s);
 
 static void settings_print_user_configs(void);
 
@@ -95,6 +101,7 @@ bool settings_init(void) {
 
     // Load the settings.
     status = settings_load();
+    g_saved = settings;
     if (status) {
         LOGD(MODULE_NAME, "Storage load SUCCESS");
     } else {
@@ -207,11 +214,11 @@ static void settings_set_defaults(void) {
     // settings.configs[3].button_configs[TERTIARY_BUTTON].keycodes[LONG_PRESS].keycode[0] = HID_KEY_Q;
 }
 
-bool settings_load(void) {
+static bool settings_load(void) {
     // Check if there is already a settings file. Else create one with the previously set default values.
     if (!g_file.open(SETTINGS_FILENAME, FILE_O_READ)) {
         LOGD(MODULE_NAME, "Creating settings file " SETTINGS_FILENAME);
-        return settings_save();
+        return settings_write_file(&settings);
     }
 
     // Keep a temporary settings object in case of crc failure.
@@ -247,7 +254,27 @@ bool settings_load(void) {
     return true;
 }
 
-bool settings_save(void) {
+void settings_commit(void) {
+    g_saved = settings;
+    g_saved_dirty = true;
+}
+
+void settings_revert(void) {
+    settings = g_saved;
+}
+
+bool settings_flush(void) {
+    if (!g_saved_dirty) {
+        return true;
+    }
+    if (!settings_write_file(&g_saved)) {
+        return false;
+    }
+    g_saved_dirty = false;
+    return true;
+}
+
+static bool settings_write_file(struct settings* s) {
     if (!g_file.open(SETTINGS_FILENAME, FILE_O_WRITE)) {
         LOGE(MODULE_NAME, "Failed to open settings file " SETTINGS_FILENAME);
         return false;
@@ -255,15 +282,15 @@ bool settings_save(void) {
 
     // Calculate the CRC of the settings.
     // This must be done before writing the settings to the file.
-    settings.crc = settings_calculate_crc((uint8_t*)&settings, sizeof(settings) - sizeof(settings.crc));
+    s->crc = settings_calculate_crc((uint8_t*)s, sizeof(*s) - sizeof(s->crc));
 
     size_t size_written = 0;
     uint8_t retry_count = 0;
 
     // Check if all bytes were written.
-    while (size_written != sizeof(settings)) {
+    while (size_written != sizeof(*s)) {
         g_file.seek(0);
-        size_written = g_file.write((uint8_t*)&settings, sizeof(settings));
+        size_written = g_file.write((uint8_t*)s, sizeof(*s));
         retry_count++;
 
         if (retry_count >= SETTINGS_SAVE_RETRY_COUNT) {

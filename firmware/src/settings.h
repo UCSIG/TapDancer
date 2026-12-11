@@ -101,14 +101,14 @@ struct settings {
 /* -------------------------------- FUNCTIONS ------------------------------- */
 bool settings_init(void);
 
-bool settings_load(void);
+/// Store the current settings as the saved state (RAM only).
+void settings_commit(void);
 
-/// Save the settings to the file.
-/// @note only @ref settings_save_to_file actually writes the settings to the file.
-/// @warning This performs a blocking flash write. Avoid calling it from the BLE
-/// command-handling context; request a deferred operation via the command
-/// module instead (see @ref cmd_request_task).
-bool settings_save(void);
+/// Restore the current settings from the saved state.
+void settings_revert(void);
+
+/// Write the saved state to flash if it changed. Blocking flash write.
+bool settings_flush(void);
 
 void settings_factory_reset(void);
 

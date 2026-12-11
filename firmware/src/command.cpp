@@ -45,8 +45,7 @@ using namespace Adafruit_LittleFS_Namespace;
 /// performs it while idle.
 enum cmd_task_types {
     CMD_TASK_NONE = 0,    ///< Nothing pending.
-    CMD_TASK_SAVE,        ///< Save the settings to flash.
-    CMD_TASK_LOAD,        ///< Reload the settings from flash.
+    CMD_TASK_FLUSH,       ///< Write the saved settings to flash.
     CMD_TASK_RESTART_ADV, ///< Restart advertising (e.g. after a settings change affecting the advertising).
 };
 
@@ -119,11 +118,11 @@ static void cmd_S_DBOND_delete_bond(const char* command);
 /// S#T_OFF
 static void cmd_S_T_OFF_turn_off(const char* command);
 
-/// Save the settings to file (no arguments).
-/// S#S_FLE
+/// Save the settings (RAM); with to_flash also write them to flash.
+/// S#S_FLE [to_flash:bool 0|1]
 static void cmd_S_S_FLE_save_settings(const char* command);
 
-/// Load the settings from file (no arguments).
+/// Revert to the saved settings (no arguments).
 /// S#L_FLE
 static void cmd_S_L_FLE_load_settings(const char* command);
 
@@ -181,7 +180,7 @@ static void cmd_S_CFG_DEL_delete_config(const char* command);
 static void cmd_G_INFO_get_information(const char* command);
 
 /// Get all configurations (1 argument).
-/// G#CFGS <load_settings_from_file:bool 0|1>
+/// G#CFGS <revert_to_saved:bool 0|1>
 static void cmd_G_CFGS_get_configurations(const char* command);
 
 /// Send all configurations as a reply to / push of @p command.
@@ -287,26 +286,17 @@ bool cmd_process_task(void) {
     g_pending_task.type = CMD_TASK_NONE;
 
     switch (task) {
-    case CMD_TASK_SAVE:
-        settings_save();
-        break;
-
-    case CMD_TASK_LOAD:
-        settings_load();
-        // Reloaded settings may carry different click timings for the active
-        // config, so reinit the button behaviour (direct vs. indirect mode).
-        init_button_behaviour();
-        break;
+    case CMD_TASK_FLUSH:
+        settings_flush();
+        return true;
 
     case CMD_TASK_RESTART_ADV:
         ble_restart_advertising(g_pending_task.payload);
-        break;
+        return true;
 
-    case CMD_TASK_NONE:
     default:
         return false;
     }
-    return true;
 }
 
 /* ----------------------------------- ACK ---------------------------------- */
@@ -384,14 +374,22 @@ static void cmd_S_T_OFF_turn_off(const char* command) {
 }
 
 static void cmd_S_S_FLE_save_settings(const char* command) {
-    LOGD(MODULE_NAME, "%s: Requesting settings save to file", command);
-    cmd_request_task((struct cmd_task){.type = CMD_TASK_SAVE});
+    char* arg = serialcommand.next();
+    bool to_flash = (arg != NULL) && (atoi(arg) != 0);
+
+    LOGD(MODULE_NAME, "%s: Saving settings%s", command, to_flash ? " to flash" : "");
+    settings_commit();
+    if (to_flash) {
+        cmd_request_task((struct cmd_task){.type = CMD_TASK_FLUSH});
+    }
     cmd_send_ACK(command, true);
 }
 
 static void cmd_S_L_FLE_load_settings(const char* command) {
-    LOGD(MODULE_NAME, "%s: Requesting settings load from file", command);
-    cmd_request_task((struct cmd_task){.type = CMD_TASK_LOAD});
+    LOGD(MODULE_NAME, "%s: Reverting to saved settings", command);
+    settings_revert();
+    // Saved settings may use other click timings.
+    init_button_behaviour();
     cmd_send_ACK(command, true);
 }
 
@@ -408,8 +406,9 @@ static void cmd_S_N_RST_reset_device(const char* command) {
     LOGD(MODULE_NAME, "%s: Resetting device%s", command, (save != 0) ? " and saving settings" : "");
 
     if (save != 0) {
-        settings_save();
+        settings_commit();
     }
+    settings_flush();
     cmd_send_ACK(command, true);
     delay(200);
 
@@ -484,7 +483,7 @@ static void cmd_S_CFG_set_config_index(const char* command) {
         // button behaviour (direct vs. indirect mode).
         init_button_behaviour();
         if (save != 0) {
-            cmd_request_task((struct cmd_task){.type = CMD_TASK_SAVE});
+            settings_commit();
         }
         cmd_send_ACK(command, true);
     }
@@ -520,7 +519,7 @@ static void cmd_S_CFG_BLE_CONS_set_max_ble_connections(const char* command) {
         settings->ble_config.max_connections = max_connections;
 
         if (save != 0) {
-            cmd_request_task((struct cmd_task){.type = CMD_TASK_SAVE});
+            settings_commit();
         }
         cmd_send_ACK(command, true);
     }
@@ -564,7 +563,7 @@ static void cmd_S_CFG_BLE_TX_set_tx_power(const char* command) {
     settings->ble_config.tx_power = tx_power;
 
     if (save != 0) {
-        cmd_request_task((struct cmd_task){.type = CMD_TASK_SAVE});
+        settings_commit();
     }
     cmd_send_ACK(command, true);
 }
@@ -611,7 +610,7 @@ static void cmd_S_CFG_A_OFF_set_auto_off(const char* command) {
         settings->configs[cfg_num].in_use = 1;
 
         if (save != 0) {
-            cmd_request_task((struct cmd_task){.type = CMD_TASK_SAVE});
+            settings_commit();
         }
         cmd_send_ACK(command, true);
     }
@@ -668,7 +667,7 @@ static void cmd_S_CFG_NAME_set_cfg_name(const char* command) {
         settings->configs[cfg_num].in_use = 1;
 
         if (save != 0) {
-            cmd_request_task((struct cmd_task){.type = CMD_TASK_SAVE});
+            settings_commit();
         }
         cmd_send_ACK(command, true);
     }
@@ -746,7 +745,7 @@ static void cmd_S_CFG_BTN_TIME_set_button_click_time(const char* command) {
         }
 
         if (save != 0) {
-            cmd_request_task((struct cmd_task){.type = CMD_TASK_SAVE});
+            settings_commit();
         }
         cmd_send_ACK(command, true);
     }
@@ -833,7 +832,7 @@ static void cmd_S_CFG_KEYS_set_keycodes(const char* command) {
         settings->configs[cfg_num].in_use = 1;
 
         if (save != 0) {
-            cmd_request_task((struct cmd_task){.type = CMD_TASK_SAVE});
+            settings_commit();
         }
         cmd_send_ACK(command, true);
     }
@@ -874,7 +873,7 @@ static void cmd_S_CFG_DEL_delete_config(const char* command) {
     settings_reset_config(cfg_num);
 
     if (save != 0) {
-        cmd_request_task((struct cmd_task){.type = CMD_TASK_SAVE});
+        settings_commit();
     }
     cmd_send_ACK(command, true);
 }
@@ -910,8 +909,8 @@ static void cmd_G_CFGS_get_configurations(const char* command) {
     }
 
     if (load_settings_from_file) {
-        LOGD(MODULE_NAME, "%s: Loading settings from file before sending", command);
-        settings_load();
+        LOGD(MODULE_NAME, "%s: Reverting to saved settings before sending", command);
+        settings_revert();
         init_button_behaviour();
     }
 

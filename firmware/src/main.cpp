@@ -299,7 +299,7 @@ void loop() {
 
 /* ---------------------------------- POWER --------------------------------- */
 void power_off(void) {
-    settings_save();
+    settings_flush();
     delay(50);
 
     power_enable(false);
