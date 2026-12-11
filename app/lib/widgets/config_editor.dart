@@ -71,7 +71,7 @@ class _ConfigEditorState extends ConsumerState<ConfigEditor> {
     _config.inUse = true;
     _send(BLECommand.setButtonClickTiming(widget.configIndex, ButtonType.values[_button], dc, lc, false));
 
-    // Direct mode hides all but the single click tile: collapse a hidden one.
+    // Collapse tiles hidden by direct mode.
     setState(() {
       if (direct && _expandedClick != ClickType.single.index) _expandedClick = -1;
     });
@@ -98,8 +98,7 @@ class _ConfigEditorState extends ConsumerState<ConfigEditor> {
     setState(() {});
   }
 
-  /// Binding replaced by the last Keyboard/Media switch per (button, click), so
-  /// switching back restores it instead of resetting to an empty key.
+  /// Binding replaced by a Keyboard/Media switch, restored when switching back.
   final Map<(int, int), HIDKeyboardReport> _replacedByModeSwitch = {};
 
   void _setMode(int click, KeyType mode) {
@@ -538,8 +537,7 @@ class _ConfigEditorState extends ConsumerState<ConfigEditor> {
       children: [
         Text('Modifiers', style: AppTextStyles.caption),
         const SizedBox(height: 4),
-        // A chip paints on a Material with the theme's canvas color, which
-        // would show through the transparent unselected chips.
+        // Chips paint on the canvas color; keep it transparent.
         Theme(
           data: Theme.of(context).copyWith(canvasColor: Colors.transparent),
           child: Wrap(
@@ -547,8 +545,7 @@ class _ConfigEditorState extends ConsumerState<ConfigEditor> {
             runSpacing: -2,
             children: hidKeyboardModifiers.entries.map((e) {
               final selected = (report.modifier & e.key) != 0;
-              // Same look as the Keyboard/Media SegmentedButton: outlined, with a
-              // filled secondary container when selected.
+              // Styled like the Keyboard/Media toggle.
               final scheme = Theme.of(context).colorScheme;
               return FilterChip(
                 label: Text(e.value),

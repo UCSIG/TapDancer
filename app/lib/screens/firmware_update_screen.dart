@@ -9,6 +9,7 @@ import 'package:nordic_dfu/nordic_dfu.dart';
 import 'package:tapdancer/models/tapdancer_device.dart';
 import 'package:tapdancer/providers/ble_provider.dart';
 import 'package:tapdancer/utils/app_theme.dart';
+import 'package:tapdancer/utils/ble_command.dart';
 import 'package:tapdancer/utils/firmware_info.dart';
 import 'package:tapdancer/utils/logger.dart';
 import 'package:tapdancer/widgets/app_bar.dart';
@@ -58,6 +59,9 @@ class _FirmwareUpdateScreenState extends ConsumerState<FirmwareUpdateScreen> {
       // doesn't fight the update.
       final device = ref.read(bleProvider).deviceById(widget.deviceId);
       if (device != null && device.connected) {
+        // Settings are only written to flash at power off: write them before the update.
+        await ref.read(bleProvider.notifier).sendCommand(widget.deviceId, BLECommand.setSaveSettings(toFlash: true), true);
+        await Future.delayed(const Duration(milliseconds: 500));
         await ref.read(bleProvider.notifier).disconnectDevice(widget.deviceId, stopReconnect: true);
       }
 

@@ -99,10 +99,11 @@ class BLECommand {
     return buildCommand([command.value]);
   }
 
-  static Uint8List setSaveSettings() {
+  /// [toFlash] also writes the settings to flash (otherwise done at power off).
+  static Uint8List setSaveSettings({bool toFlash = false}) {
     Command command = Command.cmdSetSaveSettings;
-    _logger.d("Sending: $command");
-    return buildCommand([command.value]);
+    _logger.d("Sending: $command - to flash: $toFlash");
+    return buildCommand([command.value, if (toFlash) 1]);
   }
 
   static Uint8List setLoadSettings() {
