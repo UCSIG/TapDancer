@@ -34,6 +34,32 @@ bool _isNamedConfig(String name) {
 /// AppColor.clickType so each click type is easy to spot at a glance.
 const _clickAbbrev = ['S', 'D', 'T', 'L'];
 
+/// One summary row of a config card: buttons with identical bindings are
+/// merged into one row.
+class _ButtonRow {
+  final List<int> buttons; // 0-based, ascending
+  final List<MapEntry<int, String>> entries; // (clickIndex, label)
+  final bool direct;
+
+  _ButtonRow(this.buttons, this.entries, this.direct);
+
+  bool sameBindings(List<MapEntry<int, String>> other, bool otherDirect) {
+    if (direct != otherDirect || entries.length != other.length) return false;
+    for (int i = 0; i < entries.length; i++) {
+      if (entries[i].key != other[i].key || entries[i].value != other[i].value) return false;
+    }
+    return true;
+  }
+
+  /// "B2", "B1–3" or "B1, 3".
+  String get label {
+    if (buttons.length == 1) return 'B${buttons.first + 1}';
+    final contiguous = buttons.last - buttons.first == buttons.length - 1;
+    if (contiguous) return 'B${buttons.first + 1}–${buttons.last + 1}';
+    return 'B${buttons.map((b) => b + 1).join(', ')}';
+  }
+}
+
 class ConfigScreen extends ConsumerStatefulWidget {
   const ConfigScreen({super.key});
 
@@ -316,6 +342,18 @@ class _ConfigScreenState extends ConsumerState<ConfigScreen> {
     ];
     final freeIndex = _firstFreeConfigIndex(configs);
 
+    Widget card(int i) {
+      final rows = _configSummary(configs[i]);
+      return _buildConfigCard(
+        name: configs[i].configName,
+        autoOff: configs[i].autoOffLabel,
+        direct: rows.isNotEmpty && rows.every((r) => r.direct),
+        rows: rows,
+        isActive: _configIdx == i,
+        index: i,
+      );
+    }
+
     // Pull down to re-read the configurations from the device.
     return RefreshIndicator(
       onRefresh: _refreshFromDevice,
@@ -325,16 +363,7 @@ class _ConfigScreenState extends ConsumerState<ConfigScreen> {
         padding: const EdgeInsets.symmetric(horizontal: AppSizing.paddingXLarge),
         children: [
           for (final i in visibleIndices)
-            Padding(
-              padding: const EdgeInsets.only(bottom: AppSizing.paddingMedium),
-              child: _buildConfigCard(
-                name: configs[i].configName,
-                autoOff: configs[i].autoOffLabel,
-                bindings: _configSummary(configs[i]),
-                isActive: _configIdx == i,
-                index: i,
-              ),
-            ),
+            Padding(padding: const EdgeInsets.only(bottom: AppSizing.paddingMedium), child: card(i)),
           if (freeIndex != null) _buildAddConfigCard(freeIndex),
         ],
       ),
@@ -350,19 +379,29 @@ class _ConfigScreenState extends ConsumerState<ConfigScreen> {
 
   /// Per-button summary of every click type that is set, as (clickIndex, label)
   /// entries. Unset click types are skipped, and in direct mode (double-click
-  /// timing 0) only the single click is shown.
-  List<List<MapEntry<int, String>>> _configSummary(UserConfig config) {
-    return config.buttonConfigs.map((b) {
-      final directMode = b.timingDoubleClickMs == 0;
+  /// timing 0) only the single click is shown. Buttons with identical bindings
+  /// share one row.
+  List<_ButtonRow> _configSummary(UserConfig config) {
+    final rows = <_ButtonRow>[];
+    for (int b = 0; b < config.buttonConfigs.length; b++) {
+      final btn = config.buttonConfigs[b];
+      final directMode = btn.timingDoubleClickMs == 0;
       final entries = <MapEntry<int, String>>[];
-      for (int c = 0; c < b.keycodes.length; c++) {
+      for (int c = 0; c < btn.keycodes.length; c++) {
         if (directMode && c != ClickType.single.index) continue;
-        final label = hidReportLabel(b.keycodes[c]);
+        final label = hidReportLabel(btn.keycodes[c]);
         if (label == 'None') continue;
         entries.add(MapEntry(c, label));
       }
-      return entries;
-    }).toList();
+
+      final same = rows.where((r) => r.sameBindings(entries, directMode)).firstOrNull;
+      if (same != null) {
+        same.buttons.add(b);
+      } else {
+        rows.add(_ButtonRow([b], entries, directMode));
+      }
+    }
+    return rows;
   }
 
   /// Lowest non-active slot that is not yet in use, or null when every slot is
@@ -832,21 +871,40 @@ class _ConfigScreenState extends ConsumerState<ConfigScreen> {
     for (var i = 0; i < entries.length; i++) {
       final click = entries[i].key;
       if (i > 0) {
-        spans.add(TextSpan(text: '  ·  ', style: AppTextStyles.caption.copyWith(color: AppColor.textTertiary)));
+        // Breakable before the dot, not after it, so a wrapped line starts
+        // with "·" instead of the previous line ending with it.
+        spans.add(TextSpan(text: '  ·  ', style: AppTextStyles.caption.copyWith(color: AppColor.textTertiary)));
       }
       spans.add(TextSpan(
         text: _clickAbbrev[click],
         style: AppTextStyles.caption.copyWith(color: AppColor.clickType[click], fontWeight: FontWeight.w700),
       ));
-      spans.add(TextSpan(text: ' ${entries[i].value}', style: AppTextStyles.caption));
+      // Non-breaking spaces keep a click letter on the same line as its key.
+      spans.add(TextSpan(text: ' ${entries[i].value.replaceAll(' ', ' ')}', style: AppTextStyles.caption));
     }
     return Text.rich(TextSpan(children: spans));
+  }
+
+  /// Small header badge, e.g. the auto-off time or "Direct".
+  Widget _buildBadge({required IconData icon, required String text, required String tooltip}) {
+    return Tooltip(
+      message: tooltip,
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: AppSizing.iconSmall, color: AppColor.textTertiary),
+          const SizedBox(width: 2),
+          Text(text, style: AppTextStyles.caption.copyWith(color: AppColor.textTertiary)),
+        ],
+      ),
+    );
   }
 
   Widget _buildConfigCard({
     required String name,
     String? autoOff,
-    List<List<MapEntry<int, String>>> bindings = const [],
+    bool direct = false,
+    List<_ButtonRow> rows = const [],
     bool isActive = false,
     int index = 0,
   }) {
@@ -904,24 +962,20 @@ class _ConfigScreenState extends ConsumerState<ConfigScreen> {
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
-                // Auto-off time at a glance.
+                // Direct mode and auto-off time at a glance.
+                if (direct)
+                  Padding(
+                    padding: const EdgeInsets.only(left: AppSizing.paddingSmall),
+                    child: _buildBadge(
+                      icon: Icons.bolt,
+                      text: 'Direct',
+                      tooltip: 'Direct mode: keys fire on press, only single clicks are used',
+                    ),
+                  ),
                 if (autoOff != null)
                   Padding(
                     padding: const EdgeInsets.only(left: AppSizing.paddingSmall, right: AppSizing.paddingXSmall),
-                    child: Tooltip(
-                      message: 'Auto-off',
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.power_settings_new, size: AppSizing.iconSmall, color: AppColor.textTertiary),
-                          const SizedBox(width: 2),
-                          Text(
-                            autoOff,
-                            style: AppTextStyles.caption.copyWith(color: AppColor.textTertiary),
-                          ),
-                        ],
-                      ),
-                    ),
+                    child: _buildBadge(icon: Icons.power_settings_new, text: autoOff, tooltip: 'Auto-off'),
                   ),
                 GestureDetector(
                   behavior: HitTestBehavior.opaque,
@@ -938,31 +992,34 @@ class _ConfigScreenState extends ConsumerState<ConfigScreen> {
               ],
             ),
             const SizedBox(height: AppSizing.paddingXSmall),
-            // One line per button listing its set click types.
-            ...List.generate(
-              bindings.length,
-              (b) => Padding(
+            // One row per button (identical buttons merged) with its set click types.
+            for (final row in rows)
+              Padding(
                 padding: const EdgeInsets.only(bottom: 2),
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     SizedBox(
-                      width: 22,
+                      // Room for merged labels like "B1–3".
+                      width: rows.any((r) => r.buttons.length > 1) ? 40 : 22,
                       child: Text(
-                        "B${b + 1}",
+                        row.label,
                         style: AppTextStyles.caption.copyWith(
                           color: AppColor.textTertiary,
                           fontWeight: FontWeight.w600,
                         ),
                       ),
                     ),
-                    Expanded(
-                      child: _buildBindingText(bindings[b]),
-                    ),
+                    Expanded(child: _buildBindingText(row.entries)),
+                    // Direct mode on some buttons only: mark those rows.
+                    if (row.direct && !direct)
+                      Padding(
+                        padding: const EdgeInsets.only(left: AppSizing.paddingXSmall),
+                        child: Icon(Icons.bolt, size: AppSizing.iconSmall, color: AppColor.textTertiary),
+                      ),
                   ],
                 ),
               ),
-            ),
           ],
         ),
       ),
