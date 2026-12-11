@@ -104,7 +104,8 @@ class BLENotifier extends StateNotifier<BLEState> {
   final Logger _logger = Log.instance;
 
   // Send/receive commands.
-  final BLECommand _bleCommand = BLECommand();
+  /// Response parser per device (lowercased id): each keeps its own chunk buffer.
+  final Map<String, BLECommand> _parsers = {};
 
   /// All devices keyed by lowercased id; snapshotted into [BLEState] by [_emit].
   final Map<String, TapDancerDevice> _devices = {};
@@ -138,6 +139,10 @@ class BLENotifier extends StateNotifier<BLEState> {
   /// True while [connectAllDevices] runs, so startup and availability changes
   /// don't start overlapping passes.
   bool _autoConnectRunning = false;
+
+  /// Serializes connection attempts (see connectDevice).
+  Future<void> _connectQueue = Future.value();
+  final Set<String> _connectQueued = {};
 
   /// How long startup waits for sightings to order devices by distance.
   static const Duration _autoConnectScanWindow = Duration(seconds: 3);
@@ -432,12 +437,10 @@ class BLENotifier extends StateNotifier<BLEState> {
     _logger.t("Scan: ${d.name} - ${d.id} - ${result.rssi}dBm");
 
     // Auto-(re)connect a wanted device when it reappears, one connection attempt at a time.
-    if (d.autoConnect && d.reconnect && !d.connected && !_autoConnectRunning && !_anyConnecting()) {
+    if (d.autoConnect && d.reconnect && !d.connected && !_autoConnectRunning && _connectQueued.isEmpty) {
       reconnectDevice(d.id);
     }
   }
-
-  bool _anyConnecting() => _devices.values.any((d) => d.setupOngoing);
 
   void _onConnectionChange(BleConnectionChange change) {
     final deviceId = change.deviceId;
@@ -472,7 +475,23 @@ class BLENotifier extends StateNotifier<BLEState> {
     }
   }
 
+  /// Connects one device at a time: later calls wait for the running one.
   Future<ConnectErrors> connectDevice(String deviceId) async {
+    final key = deviceId.toLowerCase();
+    if (!_connectQueued.add(key)) return ConnectErrors.inProgress;
+    final previous = _connectQueue;
+    final done = Completer<void>();
+    _connectQueue = done.future;
+    try {
+      await previous;
+      return await _connectDeviceNow(deviceId);
+    } finally {
+      _connectQueued.remove(key);
+      done.complete();
+    }
+  }
+
+  Future<ConnectErrors> _connectDeviceNow(String deviceId) async {
     final d = _deviceById(deviceId);
     if (d == null) {
       _logger.e("connectDevice: untracked device $deviceId");
@@ -849,7 +868,7 @@ class BLENotifier extends StateNotifier<BLEState> {
       return;
     }
 
-    final response = _bleCommand.parseResponse(value);
+    final response = (_parsers[d.id.toLowerCase()] ??= BLECommand()).parseResponse(value);
     final Command command = response["command"] as Command;
     final Map<String, dynamic> r = (response["response"] as Map<String, dynamic>?) ?? {};
 
@@ -940,10 +959,11 @@ class BLENotifier extends StateNotifier<BLEState> {
     final mes = asList(r['ME']);
 
     return [
-      for (int i = 0; i < names.length; i++)
+      // Count by MAC: an empty name can come through as a missing DEV entry.
+      for (int i = 0; i < macs.length; i++)
         DeviceConnection(
-          name: names[i],
-          mac: i < macs.length ? macs[i] : '',
+          name: i < names.length ? names[i] : '',
+          mac: macs[i],
           bonded: i < bonds.length && bonds[i] == '1',
           hid: i < hids.length && hids[i] == '1',
           app: i < apps.length && apps[i] == '1',

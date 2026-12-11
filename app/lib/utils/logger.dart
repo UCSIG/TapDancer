@@ -77,18 +77,20 @@ class CustomSimplePrinter extends LogPrinter {
     }
   }
 
-  String _currentModule() {
-    final trace = StackTrace.current;
-    List<String> lines = trace.toString().split('\n');
-    if (lines.length >= 5) {
-      String module = lines[4].split("/").last.split(")").first.padRight(28, ' ');
+  /// Module column width: fits the usual file names, longer ones are cut.
+  static const _moduleWidth = 15;
 
-      if (!printWholeModule) {
-        module = module.split(".").first.padRight(15, ' ');
-      }
-      return module;
-    } else {
-      return "";
+  String _fit(String name) =>
+      name.length > _moduleWidth ? name.substring(0, _moduleWidth) : name.padRight(_moduleWidth);
+
+  /// File name of the caller, e.g. "ble_provider", skipping logger frames.
+  String _currentModule() {
+    for (final line in StackTrace.current.toString().split('\n')) {
+      if (line.contains('package:logger/') || line.contains('utils/logger.dart') || line.contains('(dart:') || !line.contains('.dart')) continue;
+      final file = line.split('/').last.split(')').first;
+      final name = printWholeModule ? file : file.split('.').first;
+      return _fit(name);
     }
+    return _fit('');
   }
 }

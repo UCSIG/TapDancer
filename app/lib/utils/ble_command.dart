@@ -55,9 +55,9 @@ enum ReceptionState {
 class BLECommand {
   static final Logger _logger = Log.instance;
 
-  static Uint8List receivedData = Uint8List(0);
-  static ReceptionState receptionState = ReceptionState.idle;
-  static int receptionTime = 0;
+  // Per instance: use one BLECommand per device so chunked replies don't mix.
+  Uint8List receivedData = Uint8List(0);
+  ReceptionState receptionState = ReceptionState.idle;
 
   static Uint8List buildCommand(dynamic args) {
     List<String> commandParts = [];
