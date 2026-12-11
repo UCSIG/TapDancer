@@ -159,6 +159,11 @@ jobs:
           name: firmware
           path: app/assets/firmware/
 
+      # flutter-action's setup script needs unzip, which the runner image lacks.
+      - name: Install unzip
+        shell: pwsh
+        run: choco install unzip --no-progress -y
+
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
