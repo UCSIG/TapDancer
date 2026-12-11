@@ -77,6 +77,8 @@ static void single_click_handler(Button2& btn);
 static void double_click_handler(Button2& btn);
 static void triple_click_handler(Button2& btn);
 static void long_press_handler(Button2& btn);
+static void direct_long_press_handler(Button2& btn);
+static void turn_off_by_button(Button2& btn);
 
 /* -------------------------------- DEBUGGING ------------------------------- */
 static void print_tapdancer_information(void);
@@ -356,10 +358,12 @@ void init_button_behaviour(void) {
 
         // Set button handler functions.
         // If the double click time is 0, the button is in direct mode with press and release.
-        // It can no longer be used for turning off the device.
+        // A long press still turns off the device.
         if (settings->configs[config_cur].button_configs[button].timing_double_click_ms == 0) {
             buttons[button].setPressedHandler(pressed_handler);
             buttons[button].setReleasedHandler(released_handler);
+            buttons[button].setLongClickDetectedHandler(direct_long_press_handler);
+            buttons[button].setLongClickDetectedRetriggerable(false);
         } else {
             buttons[button].setClickHandler(single_click_handler);
             buttons[button].setDoubleClickHandler(double_click_handler);
@@ -657,25 +661,38 @@ static void long_press_handler(Button2& btn) {
 
     // Check whether to send a keycode or to turn off the device.
     if (ble_keyboard_report_empty(&settings->configs[config_cur].button_configs[btn.getID()].keycodes[LONG_PRESS])) {
-        LOGD(MODULE_NAME, "Turning off device...");
-
-        cmd_send_keyclick((enum buttons)btn.getID(), LONG_PRESS);
-        refresh_autooff_timer();
-
-        ble_disconnect_all();
-        display_power_off();
-        power_off();
-
-        while (true) {
-            if (Serial) {
-                NVIC_SystemReset();
-            }
-            delay(100);
-        }
+        turn_off_by_button(btn);
     } else {
         ble_send_keyclick(&settings->configs[config_cur].button_configs[btn.getID()].keycodes[LONG_PRESS]);
         cmd_send_keyclick((enum buttons)btn.getID(), LONG_PRESS);
         refresh_autooff_timer();
+    }
+}
+
+static void direct_long_press_handler(Button2& btn) {
+    LOGD(MODULE_NAME, "B%d: long press (direct)", btn.getID() + 1);
+
+    // Release the held key so the host isn't left with a stuck key.
+    ble_send_keypress(&settings->configs[config_cur].button_configs[btn.getID()].keycodes[SINGLE_CLICK], false);
+    cmd_send_keypress((enum buttons)btn.getID(), false);
+    turn_off_by_button(btn);
+}
+
+static void turn_off_by_button(Button2& btn) {
+    LOGD(MODULE_NAME, "Turning off device...");
+
+    cmd_send_keyclick((enum buttons)btn.getID(), LONG_PRESS);
+    refresh_autooff_timer();
+
+    ble_disconnect_all();
+    display_power_off();
+    power_off();
+
+    while (true) {
+        if (Serial) {
+            NVIC_SystemReset();
+        }
+        delay(100);
     }
 }
 

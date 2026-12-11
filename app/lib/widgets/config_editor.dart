@@ -314,7 +314,7 @@ class _ConfigEditorState extends ConsumerState<ConfigEditor> {
                 Text('Direct mode', style: AppTextStyles.headerSmall),
                 const SizedBox(height: 2),
                 Text(
-                  'Fires instantly on press — single click only.',
+                  'Fires instantly on press — single click only. Hold to turn off.',
                   style: AppTextStyles.caption,
                 ),
               ],
