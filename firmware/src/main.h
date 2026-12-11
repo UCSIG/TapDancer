@@ -27,7 +27,7 @@
 #include <stdint.h>
 
 /* ---------------------------- FIRMWARE SETTINGS --------------------------- */
-#define SOFTWARE_VERSION                           "1.5.1." BUILD_COUNT_STR
+#define SOFTWARE_VERSION                           "1.5.2." BUILD_COUNT_STR
 #define HARDWARE_REVISION                          "1.0.0"
 
 /* -------------------------------- SETTINGS -------------------------------- */
