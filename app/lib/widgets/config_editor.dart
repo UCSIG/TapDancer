@@ -45,7 +45,7 @@ class ConfigEditor extends ConsumerStatefulWidget {
 
 class _ConfigEditorState extends ConsumerState<ConfigEditor> {
   int _button = 0;
-  int _expandedClick = 0; // which click tile is open (accordion)
+  int _expandedClick = -1; // which click tile is open (accordion), -1 = all collapsed
 
   UserConfig get _config => widget.config;
   String get _deviceId => ref.read(bleProvider).selectedDeviceId;
@@ -71,7 +71,10 @@ class _ConfigEditorState extends ConsumerState<ConfigEditor> {
     _config.inUse = true;
     _send(BLECommand.setButtonClickTiming(widget.configIndex, ButtonType.values[_button], dc, lc, false));
 
-    setState(() => _expandedClick = 0); // single click is always valid
+    // Direct mode hides all but the single click tile: collapse a hidden one.
+    setState(() {
+      if (direct && _expandedClick != ClickType.single.index) _expandedClick = -1;
+    });
   }
 
   /// Replaces a click binding and pushes it to the device. Pads keycodes to the
@@ -95,11 +98,24 @@ class _ConfigEditorState extends ConsumerState<ConfigEditor> {
     setState(() {});
   }
 
+  /// Binding replaced by the last Keyboard/Media switch per (button, click), so
+  /// switching back restores it instead of resetting to an empty key.
+  final Map<(int, int), HIDKeyboardReport> _replacedByModeSwitch = {};
+
   void _setMode(int click, KeyType mode) {
-    final isConsumer = isKeyboardReportConsumerKey(_report(click).keycodes);
-    if (mode == KeyType.consumer && !isConsumer) {
+    final cur = _report(click);
+    final isConsumer = isKeyboardReportConsumerKey(cur.keycodes);
+    if ((mode == KeyType.consumer) == isConsumer) return;
+
+    final slot = (_button, click);
+    final previous = _replacedByModeSwitch[slot];
+    _replacedByModeSwitch[slot] = cur;
+
+    if (previous != null && isKeyboardReportConsumerKey(previous.keycodes) == (mode == KeyType.consumer)) {
+      _setReport(click, modifier: previous.modifier, keys: List<int>.from(previous.keycodes));
+    } else if (mode == KeyType.consumer) {
       _setReport(click, modifier: 0, keys: _consumerKeys(_defaultConsumerCode));
-    } else if (mode == KeyType.normal && isConsumer) {
+    } else {
       _setReport(click, modifier: 0, keys: [0]);
     }
   }
@@ -346,25 +362,27 @@ class _ConfigEditorState extends ConsumerState<ConfigEditor> {
       padding: const EdgeInsets.fromLTRB(AppSizing.paddingMedium, 0, AppSizing.paddingMedium, AppSizing.paddingSmall),
       child: Align(
         alignment: Alignment.centerLeft,
-        child: Wrap(
-          alignment: WrapAlignment.start,
-          spacing: AppSizing.paddingMedium,
-          runSpacing: 0,
+        // A table so names, values and edit icons line up in columns.
+        child: Table(
+          defaultColumnWidth: const IntrinsicColumnWidth(),
+          defaultVerticalAlignment: TableCellVerticalAlignment.middle,
           children: [
             // Double-click timing only applies when not in direct mode.
             if (!_directMode)
-              _timingChip(
+              _timingRow(
                 icon: Icons.touch_app_outlined,
-                label: 'Double-click: ${cur.timingDoubleClickMs} ms',
+                name: 'Double-click:',
+                ms: cur.timingDoubleClickMs,
                 onTap: () => _editTiming(
                   title: 'Double-click time',
                   currentMs: cur.timingDoubleClickMs,
                   onSet: (v) => _setTiming(doubleClickMs: v),
                 ),
               ),
-            _timingChip(
+            _timingRow(
               icon: Icons.timer_outlined,
-              label: 'Long-press: ${cur.timingLongClickMs} ms',
+              name: 'Long-press:',
+              ms: cur.timingLongClickMs,
               onTap: () => _editTiming(
                 title: 'Long-press time',
                 currentMs: cur.timingLongClickMs,
@@ -377,24 +395,26 @@ class _ConfigEditorState extends ConsumerState<ConfigEditor> {
     );
   }
 
-  Widget _timingChip({required IconData icon, required String label, required VoidCallback onTap}) {
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(AppSizing.radiusMedium),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 16, color: AppColor.textSecondary),
-            const SizedBox(width: 6),
-            Text(label, style: AppTextStyles.bodyLarge.copyWith(color: AppColor.textSecondary)),
-            const SizedBox(width: 4),
-            Icon(Icons.edit, size: 14, color: AppColor.textTertiary),
-          ],
-        ),
+  /// One tappable timing row: icon, name, then the value with an edit icon.
+  TableRow _timingRow({required IconData icon, required String name, required int ms, required VoidCallback onTap}) {
+    final style = AppTextStyles.bodyLarge.copyWith(color: AppColor.textSecondary);
+    Widget cell(Widget child, {EdgeInsets padding = EdgeInsets.zero}) => TableRowInkWell(
+          onTap: onTap,
+          child: Padding(padding: padding + const EdgeInsets.symmetric(vertical: 2), child: child),
+        );
+    return TableRow(children: [
+      cell(Icon(icon, size: 16, color: AppColor.textSecondary), padding: const EdgeInsets.only(left: 6, right: 6)),
+      cell(Text(name, style: style), padding: const EdgeInsets.only(right: 6)),
+      // Edit icon right after the value; only the values share a column.
+      cell(
+        Row(mainAxisSize: MainAxisSize.min, children: [
+          Text('$ms ms', style: style),
+          const SizedBox(width: 4),
+          Icon(Icons.edit, size: 14, color: AppColor.textTertiary),
+        ]),
+        padding: const EdgeInsets.only(right: 6),
       ),
-    );
+    ]);
   }
 
   /// Updates the current button's click timings and pushes them to the device.
@@ -518,19 +538,33 @@ class _ConfigEditorState extends ConsumerState<ConfigEditor> {
       children: [
         Text('Modifiers', style: AppTextStyles.caption),
         const SizedBox(height: 4),
-        Wrap(
-          spacing: 6,
-          runSpacing: -2,
-          children: hidKeyboardModifiers.entries.map((e) {
-            final selected = (report.modifier & e.key) != 0;
-            return FilterChip(
-              label: Text(e.value),
-              selected: selected,
-              showCheckmark: false,
-              visualDensity: VisualDensity.compact,
-              onSelected: (on) => _setReport(click, modifier: on ? report.modifier | e.key : report.modifier & ~e.key),
-            );
-          }).toList(),
+        // A chip paints on a Material with the theme's canvas color, which
+        // would show through the transparent unselected chips.
+        Theme(
+          data: Theme.of(context).copyWith(canvasColor: Colors.transparent),
+          child: Wrap(
+            spacing: 6,
+            runSpacing: -2,
+            children: hidKeyboardModifiers.entries.map((e) {
+              final selected = (report.modifier & e.key) != 0;
+              // Same look as the Keyboard/Media SegmentedButton: outlined, with a
+              // filled secondary container when selected.
+              final scheme = Theme.of(context).colorScheme;
+              return FilterChip(
+                label: Text(e.value),
+                selected: selected,
+                showCheckmark: false,
+                color: WidgetStateProperty.resolveWith(
+                  (states) => states.contains(WidgetState.selected) ? scheme.secondaryContainer : Colors.transparent,
+                ),
+                side: BorderSide(color: scheme.outline),
+                labelStyle: TextStyle(color: selected ? scheme.onSecondaryContainer : scheme.onSurface),
+                shape: const StadiumBorder(),
+                visualDensity: VisualDensity.compact,
+                onSelected: (on) => _setReport(click, modifier: on ? report.modifier | e.key : report.modifier & ~e.key),
+              );
+            }).toList(),
+          ),
         ),
         const SizedBox(height: AppSizing.paddingSmall),
         Text('Keys', style: AppTextStyles.caption),
