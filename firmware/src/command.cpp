@@ -1099,13 +1099,14 @@ static void cmd_G_BNDS_get_bondings(const char* command) {
     cmd_print_buffer();
 }
 
-static void cmd_G_CONS(const char* command) {
+/// Build the connection list into cmd.buffer; ME marks @p self. @return length, or -1 on overflow.
+static int cmd_build_cons(const char* command, uint16_t self) {
     cmd_empty_buffer();
 
     int cur_idx = 0;
     int idx = snprintf(cmd.buffer + cur_idx, CMD_BUF_LEN - cur_idx, "$%s$", command);
     if (!cmd_check_snprintf(command, idx, CMD_BUF_LEN - cur_idx)) {
-        return;
+        return -1;
     }
     cur_idx += idx;
 
@@ -1121,7 +1122,7 @@ static void cmd_G_CONS(const char* command) {
 
         idx = snprintf(cmd.buffer + cur_idx,
                        CMD_BUF_LEN - cur_idx,
-                       "~DEV-%i<%s>*~MAC-%i<%02X%02X%02X%02X%02X%02X>*~BND-%i<%i>*",
+                       "~DEV-%i<%s>*~MAC-%i<%02X%02X%02X%02X%02X%02X>*~BND-%i<%i>*~HID-%i<%i>*~APP-%i<%i>*~ME-%i<%i>*",
                        con,
                        central_name,
                        con,
@@ -1132,21 +1133,48 @@ static void cmd_G_CONS(const char* command) {
                        central_addr.addr[4],
                        central_addr.addr[5],
                        con,
-                       bonded ? 1 : 0);
+                       bonded ? 1 : 0,
+                       con,
+                       ble_hid_enabled(con) ? 1 : 0,
+                       con,
+                       ble_uart_is_client(con) ? 1 : 0,
+                       con,
+                       con == self ? 1 : 0);
         if (!cmd_check_snprintf(command, idx, CMD_BUF_LEN - cur_idx)) {
-            return;
+            return -1;
         }
         cur_idx += idx;
     }
 
     idx = snprintf(cmd.buffer + cur_idx, CMD_BUF_LEN - cur_idx, "\n");
     if (!cmd_check_snprintf(command, idx, CMD_BUF_LEN - cur_idx)) {
+        return -1;
+    }
+    return cur_idx + idx;
+}
+
+static void cmd_G_CONS(const char* command) {
+    LOGD(MODULE_NAME, "%s", command);
+
+    // A reply goes to the sender only.
+    uint16_t reply_conn = ble_uart_reply_conn();
+    if (reply_conn != BLE_CONN_HANDLE_INVALID) {
+        int len = cmd_build_cons(command, reply_conn);
+        if (len > 0) {
+            cmd_send_chunked((const uint8_t*)cmd.buffer, (size_t)len);
+        }
         return;
     }
-    cur_idx += idx;
-    cmd_send_chunked((const uint8_t*)cmd.buffer, (size_t)cur_idx);
-    LOGD(MODULE_NAME, "%s", command);
-    cmd_print_buffer();
+
+    // Pushed: each app gets its own list so ME marks itself.
+    uint16_t conns[BLE_MAX_CONNECTION];
+    uint8_t count = ble_uart_clients(conns, BLE_MAX_CONNECTION);
+    for (uint8_t i = 0; i < count; i++) {
+        int len = cmd_build_cons(command, conns[i]);
+        if (len > 0) {
+            cmd_send_chunked_to(conns[i], (const uint8_t*)cmd.buffer, (size_t)len);
+        }
+    }
 }
 
 static void cmd_default(const char* command) {

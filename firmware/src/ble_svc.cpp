@@ -17,7 +17,25 @@ using namespace Adafruit_LittleFS_Namespace;
 /* --------------------------------- GLOBALS -------------------------------- */
 // Ble service objects.
 static BLEDis bledis;
-static BLEHidAdafruit blehid;
+
+// Exposes whether a central receives keyboard reports.
+class BLEHidTapDancer : public BLEHidAdafruit {
+public:
+    bool keyboardEnabled(uint16_t conn_hdl) {
+        return (_chr_inputs != NULL && _chr_inputs[0].notifyEnabled(conn_hdl)) ||
+               (_chr_boot_keyboard_input != NULL && _chr_boot_keyboard_input->notifyEnabled(conn_hdl));
+    }
+
+    // Call after begin().
+    void setKeyboardCccdCallback(BLECharacteristic::write_cccd_cb_t cb) {
+        if (_chr_inputs != NULL)
+            _chr_inputs[0].setCccdWriteCallback(cb);
+        if (_chr_boot_keyboard_input != NULL)
+            _chr_boot_keyboard_input->setCccdWriteCallback(cb);
+    }
+};
+static BLEHidTapDancer blehid;
+static void hid_cccd_cb(uint16_t conn_hdl, BLECharacteristic* chr, uint16_t value);
 static BLEDfu bledfu;
 static BLEUart bleuart;
 static BLEBas blebas;
@@ -135,6 +153,7 @@ void ble_init(const char* ble_name, struct settings* settings_in) {
 
     // Start BLE HID service.
     blehid.begin();
+    blehid.setKeyboardCccdCallback(hid_cccd_cb);
 
     // Set up ble ota updates.
     bledfu.begin();
@@ -168,6 +187,11 @@ static void uart_rx_cb(uint16_t conn_hdl) {
     if (g_uart_rx_epoch_seen[conn_hdl] != epoch) {
         g_uart_rx_epoch_seen[conn_hdl] = epoch;
         line->len = 0;
+    }
+
+    // Becoming an app client changes the connection list.
+    if (g_uart_client_epoch[conn_hdl] != epoch + 1) {
+        g_conn_change_count++;
     }
     g_uart_client_epoch[conn_hdl] = epoch + 1;
 
@@ -204,6 +228,14 @@ void ble_connect_cb(uint16_t conn_handle) {
     if (ble_get_connected() < settings->ble_config.max_connections) {
         ble_restart_advertising(0);
     }
+}
+
+// Keyboard reports enabled/disabled changes the connection list.
+static void hid_cccd_cb(uint16_t conn_hdl, BLECharacteristic* chr, uint16_t value) {
+    (void)conn_hdl;
+    (void)chr;
+    (void)value;
+    g_conn_change_count++;
 }
 
 void ble_restart_advertising(uint16_t timeout) {
@@ -590,6 +622,10 @@ void ble_uart_process(void (*digest)(char)) {
 
 uint16_t ble_uart_reply_conn(void) {
     return g_uart_reply_conn;
+}
+
+bool ble_hid_enabled(uint16_t conn_hdl) {
+    return conn_hdl < BLE_MAX_CONNECTION && ble_is_connected(conn_hdl) && blehid.keyboardEnabled(conn_hdl);
 }
 
 bool ble_uart_subscribed(uint16_t conn_hdl) {

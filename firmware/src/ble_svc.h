@@ -64,6 +64,9 @@ void ble_uart_process(void (*digest)(char));
 /// none is (e.g. pushed events or USB serial commands).
 uint16_t ble_uart_reply_conn(void);
 
+/// @return true if @p conn_hdl is connected and receives keyboard reports.
+bool ble_hid_enabled(uint16_t conn_hdl);
+
 /// @return true if @p conn_hdl is connected and subscribed to UART notifications.
 bool ble_uart_subscribed(uint16_t conn_hdl);
 
