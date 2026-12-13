@@ -16,7 +16,7 @@ dependencies:
   logger: ^2.8.0 # Logging
   permission_handler: ^13.0.2
   package_info_plus: ^10.2.2 # App version info (must share a win32 major with file_picker)
-  nordic_dfu: ^8.1.0 # Over-the-air firmware updates (Android/iOS/macOS only)
+  nordic_dfu: ^8.1.1 # Over-the-air firmware updates (Android/iOS/macOS only)
   file_picker: ^13.4.1 # Export/import configuration files (open + save dialogs)
   path_provider: ^2.1.4 # App-data directory for automatic config backups
   material_ui: ^1.11.1
