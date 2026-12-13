@@ -149,6 +149,10 @@ Future<String?> exportToFile({required String suggestedName, required String jso
     fileName: fileName,
     mimeType: 'application/json',
     bytes: bytes,
+    // Desktop save dialogs filter and enforce the config extension
+    darwinOptions: const DarwinOptions(saveExtensions: [configFileExtension]),
+    windowsOptions: const WindowsOptions(saveExtensions: [configFileExtension]),
+    linuxOptions: const LinuxOptions(saveExtensions: [configFileExtension]),
   );
   if (uri == null) return null;
   return uri.scheme == 'file' ? uri.toFilePath() : uri.toString();

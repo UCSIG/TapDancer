@@ -301,18 +301,21 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                       ),
 
                     // Device id + saved marker
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.baseline,
-                      textBaseline: TextBaseline.alphabetic,
+                    // Wrap moves the marker to its own line on narrow screens
+                    Wrap(
+                      spacing: 8,
                       children: [
                         Text(
                           deviceId.toUpperCase(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: AppTextStyles.caption,
                         ),
-                        Text(
-                          device.autoConnect ? "  (Auto-Connect)" : "",
-                          style: AppTextStyles.caption,
-                        ),
+                        if (device.autoConnect)
+                          Text(
+                            "(Auto-Connect)",
+                            style: AppTextStyles.caption,
+                          ),
                       ],
                     ),
                   ],
