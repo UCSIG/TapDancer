@@ -89,6 +89,9 @@ static void startup_key_process(void);
 static void print_tapdancer_information(void);
 
 void setup() {
+    // A soft reset or DFU leaves the watchdog running, so feed it during setup.
+    watchdog_feed();
+
     // Clear the reset reason for the bootloader.
     NRF_POWER->RESETREAS = NRF_POWER->RESETREAS;
 
@@ -113,6 +116,7 @@ void setup() {
     // Load the stored settings.
     settings_init();
     settings = settings_get_config_pointer();
+    watchdog_feed();
 
     // Read the config voltage a few times to ensure the filter is initialized.
     if (settings_use_jumper_config()) {
@@ -142,6 +146,7 @@ void setup() {
 
     // Initialize ble.
     ble_init(ble_name, settings);
+    watchdog_feed();
 
     // Print some debugging info.
     print_tapdancer_information();
@@ -152,9 +157,7 @@ void setup() {
     // Start the command parser.
     cmd_init(settings);
 
-    // Configure and start the watchdog LAST, once all (potentially slow)
-    // initialization is done. Arming it earlier risks a reset mid-setup because
-    // it isn't fed until loop() — BLE init + advertising can take >WATCHDOG_TIMEOUT_S.
+    // Start the watchdog last; after a soft reset it is already running (fed above).
     NRF_WDT->CONFIG = 0x01;                    // Run WDT while the CPU is asleep
     NRF_WDT->CRV = WATCHDOG_TIMEOUT_S * 32769; // CRV = timeout * 32768 + 1
     NRF_WDT->RREN = 0x01;                      // Enable the RR[0] reload register
@@ -754,6 +757,7 @@ static void turn_off_by_button(Button2& btn) {
     display_power_off();
     power_off();
 
+    // On USB power the watchdog restarts the device, which is intended.
     while (true) {
         if (Serial) {
             NVIC_SystemReset();

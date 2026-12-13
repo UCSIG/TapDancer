@@ -1274,6 +1274,9 @@ static void cmd_send_chunked_to(uint16_t conn_hdl, const uint8_t* buf, size_t le
     uint32_t total_resend_count = 0;
     bool sent_successfully = true;
     while (cur_send_byte < total_send_len) {
+        // Large replies over slow links can take longer than the watchdog timeout.
+        watchdog_feed();
+
         if ((total_send_len - cur_send_byte) < max_mtu_packet_size) {
             packet_send_len = total_send_len - cur_send_byte;
         } else {
