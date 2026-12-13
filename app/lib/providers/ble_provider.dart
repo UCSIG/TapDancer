@@ -147,6 +147,9 @@ class BLENotifier extends StateNotifier<BLEState> {
   /// How long startup waits for sightings to order devices by distance.
   static const Duration _autoConnectScanWindow = Duration(seconds: 3);
 
+  /// After the first sighting, how long to wait for others before connecting.
+  static const Duration _autoConnectSettleWindow = Duration(milliseconds: 300);
+
   /// Whether the current scan already logged its first result (diagnostics).
   bool _loggedFirstScanResult = false;
 
@@ -340,10 +343,16 @@ class BLENotifier extends StateNotifier<BLEState> {
         systemIds.contains(d.id.toLowerCase()) ||
         DateTime.now().millisecondsSinceEpoch - d.scantimeMs < bleScanResultMaxAgeMs;
 
-    // Wait until every wanted device was seen, or the window is over.
-    final deadline = DateTime.now().add(_autoConnectScanWindow);
+    // Wait for all wanted devices, but only briefly once the first one shows up.
+    var deadline = DateTime.now().add(_autoConnectScanWindow);
+    var firstSeen = false;
     while (DateTime.now().isBefore(deadline) && !_devices.values.where(wanted).every(seen)) {
-      await Future.delayed(const Duration(milliseconds: 200));
+      if (!firstSeen && _devices.values.any((d) => wanted(d) && seen(d))) {
+        firstSeen = true;
+        final settle = DateTime.now().add(_autoConnectSettleWindow);
+        if (settle.isBefore(deadline)) deadline = settle;
+      }
+      await Future.delayed(const Duration(milliseconds: 50));
     }
 
     final candidates = _devices.values.where((d) => wanted(d) && seen(d)).toList()
