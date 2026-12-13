@@ -9,7 +9,6 @@
 /// [TODO]:
 /// - Provide more defaults.
 /// - Split config files for faster writing
-/// - Turn on then send keypress if connected.
 ///
 /// InternalFileSystem:
 /// It uses 7 * 4096 B = 28672 B / 28 kB of internal flash storage.
@@ -46,6 +45,10 @@ const uint16_t config_adc_thrsh_lut[16] =
 static soft_timer_t timer_startup;
 static soft_timer_t timer_battery;
 static soft_timer_t timer_autooff;
+static soft_timer_t timer_startup_key;
+
+// Button that turned the device on; its click is sent once a host is ready (-1: none).
+static int8_t startup_key_button = -1;
 
 /* -------------------------------- FUNCTIONS ------------------------------- */
 /* ----------------------------- GPIO AND CONFIG ---------------------------- */
@@ -79,6 +82,8 @@ static void triple_click_handler(Button2& btn);
 static void long_press_handler(Button2& btn);
 static void direct_long_press_handler(Button2& btn);
 static void turn_off_by_button(Button2& btn);
+static void startup_key_init(void);
+static void startup_key_process(void);
 
 /* -------------------------------- DEBUGGING ------------------------------- */
 static void print_tapdancer_information(void);
@@ -121,6 +126,7 @@ void setup() {
 
     // Init buttons.
     init_button_behaviour();
+    startup_key_init();
 
     // Read the battery voltage a few times to ensure the filter is initialized.
     for (int i = 0; i < 10; i++) {
@@ -184,6 +190,9 @@ void loop() {
     if (ble_get_pairing_state() == PAIRING_REQUEST) {
         ble_handle_pairing_request();
     }
+
+    /* ----------------------------- STARTUP KEY ---------------------------- */
+    startup_key_process();
 
     /* ------------------------------- BLE HID ------------------------------ */
     static soft_timer_t timer_key_release;
@@ -398,6 +407,63 @@ bool button_pressed(enum buttons button) {
         break;
     }
     return pressed;
+}
+
+/* ------------------------------- STARTUP KEY ------------------------------ */
+static void startup_key_init(void) {
+    for (int button = 0; button < BUTTON_NUM; button++) {
+        if (!button_pressed((enum buttons)button)) {
+            continue;
+        }
+        if (ble_keyboard_report_empty(&settings->configs[config_cur].button_configs[button].keycodes[SINGLE_CLICK])) {
+            return;
+        }
+        startup_key_button = (int8_t)button;
+        timer_set_relative_ms(&timer_startup_key, STARTUP_KEY_TIMEOUT_MS);
+        LOGD(MODULE_NAME, "Turned on by B%d, click pending.", button + 1);
+        return;
+    }
+}
+
+/// Sends the power-on click once a host receives keyboard reports.
+static void startup_key_process(void) {
+    static bool settling = false;
+    static soft_timer_t timer_settle;
+
+    if (startup_key_button < 0) {
+        return;
+    }
+    if (timer_is_expired(&timer_startup_key)) {
+        LOGD(MODULE_NAME, "No keyboard host in time, power-on click dropped.");
+        startup_key_button = -1;
+        return;
+    }
+
+    bool hid_ready = false;
+    for (uint16_t conn_hdl = 0; conn_hdl < BLE_MAX_CONNECTION; conn_hdl++) {
+        hid_ready = hid_ready || ble_hid_enabled(conn_hdl);
+    }
+    if (!hid_ready) {
+        settling = false;
+        return;
+    }
+
+    // Give the host a moment after enabling reports, or it may drop the first one.
+    if (!settling) {
+        settling = true;
+        timer_set_relative_ms(&timer_settle, STARTUP_KEY_SETTLE_MS);
+        return;
+    }
+    if (!timer_is_expired(&timer_settle)) {
+        return;
+    }
+
+    uint8_t button = (uint8_t)startup_key_button;
+    startup_key_button = -1;
+    LOGD(MODULE_NAME, "B%u: power-on click", button + 1);
+    ble_send_keyclick(&settings->configs[config_cur].button_configs[button].keycodes[SINGLE_CLICK]);
+    cmd_send_keyclick((enum buttons)button, SINGLE_CLICK);
+    refresh_autooff_timer();
 }
 
 /* --------------------------------- CONFIG --------------------------------- */

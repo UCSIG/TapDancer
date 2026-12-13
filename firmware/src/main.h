@@ -65,7 +65,7 @@
 #define CONFIG_STABLE_MS                           250
 
 /* --------------------------------- TIMING --------------------------------- */
-/// [OPT] Watchdog timeout in ms.
+/// [OPT] Watchdog timeout in s.
 #define WATCHDOG_TIMEOUT_S                         3
 
 /* ------------------------------ BLE SETTINGS ------------------------------ */
@@ -106,6 +106,12 @@
 /* ----------------------------- BUTTON SETTINGS ---------------------------- */
 /// [OPT] Duration in ms to consider button pressed.
 #define BUTTON_DEBOUNCE_MS                         30
+
+/// [OPT] Max wait in ms after power on for a keyboard host to send the power-on click.
+#define STARTUP_KEY_TIMEOUT_MS                     ((uint32_t)10000)
+
+/// [OPT] Delay in ms after a host enabled keyboard reports before sending the power-on click.
+#define STARTUP_KEY_SETTLE_MS                      ((uint32_t)150)
 
 /* ---------------------------------- PINS ---------------------------------- */
 #define PRIMARY_BUTTON_PIN                         D3

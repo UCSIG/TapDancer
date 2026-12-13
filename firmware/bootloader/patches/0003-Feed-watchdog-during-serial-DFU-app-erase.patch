@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: UCSIG <65302813+UCSIG@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 11:37:28 +0100
+Subject: [PATCH] Feed watchdog during serial DFU app erase
+
+The single-bank serial DFU erases the app in one blocking loop. With a
+watchdog left running by the app (e.g. 3 s), erasing a ~150 KB image
+takes longer than the timeout, the chip resets mid-erase and the upload
+fails with an invalid app.
+---
+ lib/sdk11/components/libraries/bootloader_dfu/dfu_single_bank.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/lib/sdk11/components/libraries/bootloader_dfu/dfu_single_bank.c b/lib/sdk11/components/libraries/bootloader_dfu/dfu_single_bank.c
+index fa69ec8..313b854 100644
+--- a/lib/sdk11/components/libraries/bootloader_dfu/dfu_single_bank.c
++++ b/lib/sdk11/components/libraries/bootloader_dfu/dfu_single_bank.c
+@@ -26,6 +26,7 @@
+ #include "sdk_common.h"
+ 
+ #include "boards.h"
++#include "nrf_wdt.h"
+ 
+ static dfu_state_t                  m_dfu_state;                /**< Current DFU state. */
+ static uint32_t                     m_image_size;               /**< Size of the image that will be transmitted. */
+@@ -108,6 +109,12 @@ static void dfu_prepare_func_app_erase(uint32_t image_size)
+       uint32_t const addr = DFU_BANK_0_REGION_START + i * CODE_PAGE_SIZE;
+       PRINTF("Erase 0x%08lX\r\n", addr);
+       nrfx_nvmc_page_erase(addr);
++
++      // Feed the app's watchdog: erasing a large image blocks longer than its timeout
++      if ( nrf_wdt_started(NRF_WDT) )
++      {
++        for (uint8_t j=0; j<8; j++) nrf_wdt_reload_request_set(NRF_WDT, j);
++      }
+     }
+ 
+     // invoke complete callback

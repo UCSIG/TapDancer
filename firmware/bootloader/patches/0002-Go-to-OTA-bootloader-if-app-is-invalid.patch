@@ -1,0 +1,25 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: UCSIG <65302813+UCSIG@users.noreply.github.com>
+Date: Fri, 21 Feb 2025 16:58:26 +0100
+Subject: [PATCH] Go to OTA bootloader if app is invalid
+
+Without a valid app, start BLE OTA DFU instead of USB DFU, so a device
+with a broken or missing app can be recovered from the TapDancer app.
+---
+ src/main.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/src/main.c b/src/main.c
+index 92ad020..3101d2c 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -257,6 +257,9 @@ static void check_dfu_mode(void) {
+ 
+   if (!just_start_app && APP_ASKS_FOR_SINGLE_TAP_RESET()) dfu_start = 1;
+ 
++  // Jump to ota bootloader if the app is not valid
++  if (!valid_app) _ota_dfu = true;
++
+   // App mode: Double Reset detection or DFU startup for nrf52832
+   if (!(just_start_app || dfu_start || !valid_app)) {
+ #ifdef NRF52832_XXAA

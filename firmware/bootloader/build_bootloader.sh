@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the TapDancer bootloader: upstream Adafruit nRF52 Bootloader 0.9.2
-# plus the patches in ./patches.
+# plus the patches in ./patches, labeled TAPDANCER_VERSION.
 #
 # Usage:
 #   ./build_bootloader.sh
@@ -13,6 +13,7 @@ set -euo pipefail
 
 UPSTREAM_URL="https://github.com/adafruit/Adafruit_nRF52_Bootloader.git"
 UPSTREAM_TAG="0.9.2"
+TAPDANCER_VERSION="0.9.4"
 BOARD="xiao_nrf52840_ble"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -32,7 +33,9 @@ else
     echo "Using existing checkout in ${SRC_DIR} (delete it for a clean build)"
 fi
 
-MAKE_ARGS=(BOARD="${BOARD}")
+mkdir -p "${SRC_DIR}/_build"
+
+MAKE_ARGS=(BOARD="${BOARD}" GIT_VERSION="${TAPDANCER_VERSION}")
 if [ -n "${CROSS_COMPILE:-}" ]; then
     MAKE_ARGS+=(CROSS_COMPILE="${CROSS_COMPILE}")
 fi
