@@ -161,15 +161,8 @@ void setup() {
     NRF_WDT->TASKS_START = 1;                  // Start WDT
 }
 
-static void loop_once(void);
-
 void loop() {
-    loop_once();
-    // Blocking lets the FreeRTOS idle task sleep the CPU until the next tick.
-    delay(LOOP_SLEEP_MS);
-}
 
-static void loop_once(void) {
     static uint8_t connections_prev = 0;
 
     // Ignore buttons until all are released (after power-on and prompts).
@@ -185,6 +178,7 @@ static void loop_once(void) {
     // Pairing confirmation and auto-off warning own the leds and buttons while active.
     if (ble_pairing_process() || auto_off_process()) {
         wait_for_release = true;
+        delay(LOOP_SLEEP_MS);
         return;
     }
 
@@ -290,6 +284,9 @@ static void loop_once(void) {
     if (cmd_task_pending() && !any_button_pressed()) {
         cmd_process_task();
     }
+
+    // Blocking lets the FreeRTOS idle task sleep the CPU until the next tick.
+    delay(LOOP_SLEEP_MS);
 }
 
 /* ---------------------------------- POWER --------------------------------- */
