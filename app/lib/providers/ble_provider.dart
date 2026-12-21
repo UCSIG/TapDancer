@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'package:flutter/foundation.dart';
-import 'dart:convert';
 import 'package:flutter_riverpod/legacy.dart';
 import 'package:universal_ble/universal_ble.dart';
 import 'package:logger/logger.dart';
@@ -129,6 +128,7 @@ class BLENotifier extends StateNotifier<BLEState> {
   static const int _bleMtu = 517;
   static const int _sendRetries = 3;
   static const int _sendDelayMs = 50;
+  static const Duration _legacyProbeDelay = Duration(seconds: 3);
 
   /// Max wait for the disconnect confirmation (Windows may never send it).
   static const Duration _disconnectTimeout = Duration(seconds: 4);
@@ -625,7 +625,17 @@ class BLENotifier extends StateNotifier<BLEState> {
     await _sendRetry(d.id, BLECommand.getInfo());
     await _sendRetry(d.id, BLECommand.getConfigurations(false));
     await _sendRetry(d.id, BLECommand.getConnections());
+    _probeLegacyFirmware(d);
     return true;
+  }
+
+  /// Firmware older than the binary protocol never answers GET_INFO. Ask it in
+  /// the old text format, so its version shows and a firmware update is offered.
+  Future<void> _probeLegacyFirmware(TapDancerDevice d) async {
+    await Future.delayed(_legacyProbeDelay);
+    if (!d.connected || d.disconnecting || d.info['SOFT_VER'] != TapDancerDevice.defaultInfo()['SOFT_VER']) return;
+    _logger.w("${_dbg(d)} did not answer GET_INFO, asking with the old text protocol.");
+    await _sendRetry(d.id, BLECommand.legacyGetInfo());
   }
 
   /// Subscribes to battery notifications and reads the initial level (optional).
@@ -724,7 +734,7 @@ class BLENotifier extends StateNotifier<BLEState> {
   Future<SendCommandErrors> sendCommand(String deviceId, Uint8List command, bool withResponse) async {
     final d = _deviceById(deviceId);
     if (d == null) {
-      _logger.e("Failed to send command ${utf8.decode(command)} to '$deviceId': device not found.");
+      _logger.e("Failed to send ${BLECommand.describe(command)} to '$deviceId': device not found.");
       return SendCommandErrors.deviceNotFound;
     }
     if (!d.connected || d.disconnecting) {
@@ -745,10 +755,10 @@ class BLENotifier extends StateNotifier<BLEState> {
       if (e.code == UniversalBleErrorCode.deviceDisconnected || e.code == UniversalBleErrorCode.operationCancelled) {
         return SendCommandErrors.deviceNotConnected;
       }
-      _logger.e("Failed to send command ${utf8.decode(command).trim()} to ${_dbg(d)}: $e");
+      _logger.e("Failed to send ${BLECommand.describe(command)} to ${_dbg(d)}: $e");
       return SendCommandErrors.failedToWrite;
     } catch (e) {
-      _logger.e("Failed to send command ${utf8.decode(command).trim()} to ${_dbg(d)}: $e");
+      _logger.e("Failed to send ${BLECommand.describe(command)} to ${_dbg(d)}: $e");
       return SendCommandErrors.failedToWrite;
     }
   }
@@ -877,25 +887,27 @@ class BLENotifier extends StateNotifier<BLEState> {
       return;
     }
 
-    final response = (_parsers[d.id.toLowerCase()] ??= BLECommand()).parseResponse(value);
-    final Command command = response["command"] as Command;
-    final Map<String, dynamic> r = (response["response"] as Map<String, dynamic>?) ?? {};
+    for (final response in (_parsers[d.id.toLowerCase()] ??= BLECommand()).feed(value)) {
+      _handleResponse(d, response, timestamp);
+    }
+  }
 
-    _logger.t("${d.name}:\n$r");
+  void _handleResponse(TapDancerDevice d, BleResponse response, int? timestamp) {
+    final r = response.data;
+    _logger.t("${d.name}: $response");
 
-    if (r.containsKey("ACK")) {
-      final ack = (int.tryParse(r["ACK"].toString()) ?? 0) == 1;
-      _logger.d("${ack ? 'ACK' : 'NACK'}: $command");
+    if (response.status != ProtoStatus.ok) {
+      _logger.w("${d.name}: ${response.command.name} failed: ${response.status.name}");
       return;
     }
 
-    switch (command) {
-      /* -------------------------- PUSH COMMANDS ------------------------- */
+    switch (response.command) {
+      /* -------------------------- PUSH MESSAGES ------------------------- */
       case Command.cmdPushKeyclick:
         _logger.d("Keyclick received. $r");
-        final clickBtn = int.tryParse(r["button"].toString());
-        final click = int.tryParse(r["value"].toString());
-        if (clickBtn != null && click != null && clickBtn < ButtonType.values.length && click < ClickType.values.length) {
+        final clickBtn = r["button"] as int;
+        final click = r["value"] as int;
+        if (clickBtn < ButtonType.values.length && click < ClickType.values.length) {
           d.lastKeyEvent = LastKeyEvent(
             button: ButtonType.values[clickBtn],
             click: ClickType.values[click],
@@ -906,12 +918,11 @@ class BLENotifier extends StateNotifier<BLEState> {
         break;
       case Command.cmdPushKeypress:
         _logger.d("Keypress received. $r");
-        final pressBtn = int.tryParse(r["button"].toString());
-        final pressed = int.tryParse(r["value"].toString());
-        if (pressBtn != null && pressed != null && pressBtn < ButtonType.values.length) {
+        final pressBtn = r["button"] as int;
+        if (pressBtn < ButtonType.values.length) {
           d.lastKeyEvent = LastKeyEvent(
             button: ButtonType.values[pressBtn],
-            pressed: pressed == 1,
+            pressed: r["value"] == 1,
             timeMs: timestamp ?? DateTime.now().millisecondsSinceEpoch,
           );
           _emit();
@@ -921,64 +932,39 @@ class BLENotifier extends StateNotifier<BLEState> {
         _logger.d("Config index received. $r");
         break;
 
-      /* -------------------------- GET RESPONSES ------------------------- */
+      /* ----------------------- GET RESPONSES / SYNC ---------------------- */
       case Command.cmdGetInformation:
         _logger.d("Information received. $r");
+        if (r['PROTO_VER'] != protoVersion) {
+          _logger.w("${d.name} speaks protocol ${r['PROTO_VER']}, the app $protoVersion: update the firmware.");
+        }
         d.info = r;
         _emit();
         break;
 
       case Command.cmdGetConfigurations:
+      case Command.cmdPushConfigurations:
         _logger.d("Configuration received.");
-        final settings = r["settings"];
-        if (settings is DeviceSettings) {
-          d.settings = settings;
-          _emit();
+        final settings = r["settings"] as DeviceSettings;
+        d.settings = settings;
+        _emit();
 
-          if (d.backupPendingOnConnect) {
-            d.backupPendingOnConnect = false;
-            _backupOnConnect(d, settings);
-          }
+        if (d.backupPendingOnConnect) {
+          d.backupPendingOnConnect = false;
+          _backupOnConnect(d, settings);
         }
         break;
 
       case Command.cmdGetConnections:
+      case Command.cmdPushConnections:
         _logger.d("Connections received. $r");
-        d.connections = _parseConnections(r);
+        d.connections = r["connections"] as List<DeviceConnection>;
         _emit();
         break;
 
-      /* ------------------------- CHUNKED PACKETS ------------------------ */
-      case Command.cmdReceptionInProgress:
-        break;
-
       default:
-        _logger.d("Unknown command received: $response");
+        if (response.isResponse) _logger.d("OK: ${response.command.name}");
     }
-  }
-
-  /// Parses `G#CONS`: parallel DEV / MAC / BND / HID / APP / ME lists, aligned by index.
-  List<DeviceConnection> _parseConnections(Map<String, dynamic> r) {
-    List<String> asList(dynamic v) => (v is List) ? v.map((e) => e.toString()).toList() : const [];
-    final names = asList(r['DEV']);
-    final macs = asList(r['MAC']);
-    final bonds = asList(r['BND']);
-    final hids = asList(r['HID']);
-    final apps = asList(r['APP']);
-    final mes = asList(r['ME']);
-
-    return [
-      // Count by MAC: an empty name can come through as a missing DEV entry.
-      for (int i = 0; i < macs.length; i++)
-        DeviceConnection(
-          name: i < names.length ? names[i] : '',
-          mac: macs[i],
-          bonded: i < bonds.length && bonds[i] == '1',
-          hid: i < hids.length && hids[i] == '1',
-          app: i < apps.length && apps[i] == '1',
-          me: i < mes.length && mes[i] == '1',
-        ),
-    ];
   }
 
   /* ---------------------------- STATE HANDLING ---------------------------- */

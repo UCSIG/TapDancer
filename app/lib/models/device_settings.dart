@@ -30,12 +30,19 @@ class HIDKeyboardReport {
     required this.keycodes,
   });
 
-  factory HIDKeyboardReport.fromCsv(String csv) {
-    final parts = csv.split(',');
-    final modifier = int.parse(parts[0]);
-    final keys = parts.sublist(1).where((s) => s.isNotEmpty).map((s) => int.parse(s)).toList();
-    return HIDKeyboardReport(modifier: modifier, keycodes: keys);
+  /// Marker in keycode[5]: the report holds a consumer usage in keycode[0..1].
+  static const int consumerMarker = 0xFF;
+
+  /// From the 7 wire bytes (modifier, keycode[6]). Empty slots are dropped,
+  /// except for consumer keys, whose usage code sits at fixed positions.
+  factory HIDKeyboardReport.fromWire(List<int> bytes) {
+    final keys = bytes.sublist(1, 7).toList();
+    final isConsumer = keys[5] == consumerMarker;
+    return HIDKeyboardReport(modifier: bytes[0], keycodes: isConsumer ? keys : keys.where((k) => k != 0).toList());
   }
+
+  /// The 7 wire bytes: modifier, then the keycodes padded to 6.
+  List<int> toWire() => [modifier & 0xFF, ...[...keycodes, 0, 0, 0, 0, 0, 0].take(6).map((k) => k & 0xFF)];
 
   Map<String, dynamic> toJson() => {
         'modifier': modifier,
@@ -192,7 +199,7 @@ class DeviceSettings {
       if (i < rawConfigs.length) {
         return UserConfig.fromJson(Map<String, dynamic>.from(rawConfigs[i] as Map));
       }
-      return _defaultUserConfig();
+      return defaultUserConfig();
     }, growable: false);
     final ble = json['bleConfig'];
     return DeviceSettings(
@@ -205,136 +212,8 @@ class DeviceSettings {
   }
 }
 
-DeviceSettings parseBleSettings(String input) {
-  input = input.trim();
-
-  // Remove echoed command for clean parsing
-  final cleanedInput = input.replaceFirst(RegExp(r'^\$.+?\$'), '');
-
-  // Extract each ~...<...>* block
-  final entries = cleanedInput.split('*').where((e) => e.contains('~')).toList();
-
-  int version = 0;
-  int configIdx = 0;
-  int maxConnections = 0;
-  int txPower = defaultBleTxPower;
-  final configMap = <int, Map<String, dynamic>>{};
-
-  for (final raw in entries) {
-    final line = raw.trim();
-    if (!line.startsWith('~')) continue;
-
-    final match = RegExp(r'^~(.+?)<(.+)>$').firstMatch(line);
-    if (match == null) continue;
-
-    final key = match.group(1)!;
-    final value = match.group(2)!;
-
-    if (key == 'VERSION') {
-      version = int.parse(value);
-      continue;
-    }
-
-    if (key == 'BLE_MAX_CON') {
-      maxConnections = int.parse(value);
-      continue;
-    }
-
-    if (key == 'BLE_TX') {
-      txPower = int.parse(value);
-      continue;
-    }
-
-    if (key == 'CFG') {
-      configIdx = int.parse(value);
-      continue;
-    }
-
-    final parts = key.split('-');
-    final prefix = parts[0];
-    final indices = parts.length > 1 ? parts.sublist(1).map(int.parse).toList() : [];
-
-    if (indices.isEmpty || indices[0] >= configNum) continue;
-
-    final cfgIndex = indices[0];
-    configMap.putIfAbsent(
-        cfgIndex,
-        () => {
-              'timeAutoOffS': 0,
-              'configName': '',
-              'inUse': false,
-              'buttonConfigs': List.generate(
-                  buttonNum,
-                  (_) => {
-                        'keycodes': List<HIDKeyboardReport?>.filled(clickNum, null),
-                        'dc': 0,
-                        'lc': 0,
-                      }),
-            });
-
-    final cfg = configMap[cfgIndex]!;
-
-    switch (prefix) {
-      case 'A':
-        cfg['timeAutoOffS'] = int.parse(value);
-        break;
-      case 'C':
-        cfg['configName'] = value;
-        break;
-      case 'U':
-        cfg['inUse'] = value == '1';
-        break;
-      case 'K':
-        final buttonIndex = indices[1];
-        final clickIndex = indices[2];
-        final report = HIDKeyboardReport.fromCsv(value);
-        (cfg['buttonConfigs'][buttonIndex]['keycodes'] as List)[clickIndex] = report;
-        break;
-      case 'DC':
-        cfg['buttonConfigs'][indices[1]]['dc'] = int.parse(value);
-        break;
-      case 'LC':
-        cfg['buttonConfigs'][indices[1]]['lc'] = int.parse(value);
-        break;
-    }
-  }
-
-  // One distinct instance per slot — unused slots (now omitted from the device
-  // response) must not share a single mutable default, or editing one would
-  // change them all.
-  final configs = List<UserConfig>.generate(configNum, (_) => _defaultUserConfig(), growable: false);
-
-  for (final entry in configMap.entries) {
-    final cfgIndex = entry.key;
-    final data = entry.value;
-    final buttons = <ButtonConfig>[];
-
-    for (final btn in data['buttonConfigs']) {
-      buttons.add(ButtonConfig(
-        keycodes: List<HIDKeyboardReport>.from(btn['keycodes']),
-        timingDoubleClickMs: btn['dc'],
-        timingLongClickMs: btn['lc'],
-      ));
-    }
-
-    configs[cfgIndex] = UserConfig(
-      timeAutoOffS: data['timeAutoOffS'],
-      configName: data['configName'],
-      buttonConfigs: buttons,
-      inUse: data['inUse'] as bool,
-    );
-  }
-
-  return DeviceSettings(
-    timestamp: DateTime.now().millisecondsSinceEpoch,
-    version: version,
-    configIdx: configIdx,
-    bleConfig: BLEConfig(maxConnections: maxConnections, txPower: txPower),
-    configs: configs,
-  );
-}
-
-UserConfig _defaultUserConfig() {
+/// A config slot in its untouched default state; mirrors settings_reset_config().
+UserConfig defaultUserConfig() {
   // Fresh instances per button so editing one button doesn't affect the others.
   ButtonConfig defaultButton() => ButtonConfig(
         keycodes: [
