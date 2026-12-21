@@ -20,6 +20,12 @@ using namespace Adafruit_LittleFS_Namespace;
 /* -------------------------------- SETTINGS -------------------------------- */
 #define SETTINGS_FILENAME "settings.bin"
 
+/// Size of the stored settings. The struct is written as raw bytes, so any
+/// layout change must bump SETTINGS_VERSION and this value together.
+#define SETTINGS_FILE_SIZE 2568
+static_assert(sizeof(struct settings) == SETTINGS_FILE_SIZE, "settings layout changed: bump SETTINGS_VERSION");
+static_assert(offsetof(struct settings, crc) + sizeof(crc_t) == sizeof(struct settings), "crc must be the last member");
+
 /* --------------------------------- GLOBALS -------------------------------- */
 // Settings object.
 static struct settings settings;
