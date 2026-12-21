@@ -239,7 +239,11 @@ Issues and pull requests are welcome. For larger changes, please open an issue f
 | Part | License |
 | --- | --- |
 | Firmware ([`firmware/`](firmware/)) and app ([`app/`](app/)) | [MIT](LICENSE) |
-| PCB ([`pcb/`](pcb/)) and enclosure parts ([`mechanical/`](mechanical/)) | [CERN-OHL-P-2.0](LICENSE-HARDWARE) |
+| PCB ([`pcb/`](pcb/)) and enclosure parts ([`mechanical/`](mechanical/)) | [CERN-OHL-S-2.0](LICENSE-HARDWARE) |
+
+Exceptions: [`firmware/lib/SerialCommand/`](firmware/lib/SerialCommand/) is LGPL-3.0-or-later, and the bootloader binaries in [`firmware/bootloader/bin/`](firmware/bootloader/bin/) contain Adafruit (MIT) and Nordic SoftDevice (Nordic 5-clause) code.
+
+CERN-OHL-S is strongly reciprocal. If you distribute boards or pedals made from a modified version of this design, you must publish the complete modified design under CERN-OHL-S-2.0 and mark each product with where that source can be found.
 
 ---
 
