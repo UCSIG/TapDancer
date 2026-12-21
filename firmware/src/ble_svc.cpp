@@ -386,7 +386,7 @@ void ble_start_advertising(const char* ble_name) {
     // For recommended advertising interval
     // https : //developer.apple.com/library/content/qa/qa1931/_index.html
     Bluefruit.Advertising.restartOnDisconnect(false);
-    Bluefruit.Advertising.setInterval(32, 32); // fast: 20ms, slow: 20ms, in unit of 0.625 ms
+    Bluefruit.Advertising.setInterval(BLE_ADV_FAST_INTERVAL, BLE_ADV_SLOW_INTERVAL);
     Bluefruit.Advertising.setFastTimeout(BLE_FAST_ADVERTISING_TIMEOUT_S);
     Bluefruit.Advertising.start(0); // 0 = Don't stop advertising after n seconds
 }

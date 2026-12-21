@@ -92,6 +92,11 @@
 /// [OPT] Timeout after which a pairing process is terminated in s.
 #define BLE_PAIRING_CONFIRMATION_TIMEOUT_S         ((uint32_t)30)
 
+/// [OPT] Advertising intervals in 0.625 ms units: fast for BLE_FAST_ADVERTISING_TIMEOUT_S,
+/// then slow. Apple-recommended values: 20 ms and 417.5 ms.
+#define BLE_ADV_FAST_INTERVAL                      32
+#define BLE_ADV_SLOW_INTERVAL                      668
+
 /// [OPT] Interval after which the advertising process is stopped in s.
 #define BLE_FAST_ADVERTISING_TIMEOUT_S             ((uint32_t)15)
 #define BLE_SECONDARY_DEVICE_ADVERTISING_TIMEOUT_S ((uint32_t)20)
