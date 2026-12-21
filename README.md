@@ -228,13 +228,13 @@ Once paired, the pedal sends standard HID reports, so the host treats it like an
 
 The active configuration is selected from the app or, if jumpers are fitted, by the R2R DAC: the firmware reads the ADC voltage and picks one of 16 configurations by threshold. Battery voltage is measured through a divider, reported via the BLE Battery Service and shown on the LEDs at startup.
 
-The app communicates with the device over the Nordic UART Service using a short, CRC-checked command format (`G#…` get, `S#…` set, `P#…` push). The implementation is in [`app/lib/utils/ble_command.dart`](app/lib/utils/ble_command.dart) and [`firmware/src/command.h`](firmware/src/command.h).
+The app communicates with the device over the Nordic UART Service using a compact binary protocol: length-prefixed frames with an opcode, a sequence number and a status byte in every response. It is specified in [`firmware/PROTOCOL.md`](firmware/PROTOCOL.md) and implemented in [`firmware/lib/proto/`](firmware/lib/proto/) and [`app/lib/utils/ble_command.dart`](app/lib/utils/ble_command.dart).
 
 ## Contributing
 
 Issues and pull requests are welcome. For larger changes, please open an issue first.
 
-- The command protocol is shared between firmware and app. Keep [`firmware/src/settings.h`](firmware/src/settings.h) and [`app/lib/models/device_settings.dart`](app/lib/models/device_settings.dart) in sync.
+- The command protocol is shared between firmware and app. Keep [`firmware/lib/proto/proto.h`](firmware/lib/proto/proto.h) and [`app/lib/utils/ble_command.dart`](app/lib/utils/ble_command.dart), as well as [`firmware/src/settings.h`](firmware/src/settings.h) and [`app/lib/models/device_settings.dart`](app/lib/models/device_settings.dart), in sync.
 - Record changes in [`CHANGELOG.md`](CHANGELOG.md) following [Keep a Changelog](https://keepachangelog.com/) and [Semantic Versioning](https://semver.org/).
 
 ## License
@@ -244,7 +244,7 @@ Issues and pull requests are welcome. For larger changes, please open an issue f
 | Firmware ([`firmware/`](firmware/)) and app ([`app/`](app/)) | [MIT](LICENSE) |
 | PCB ([`pcb/`](pcb/)) and enclosure parts ([`mechanical/`](mechanical/)) | [CERN-OHL-S-2.0](LICENSE-HARDWARE) |
 
-Exceptions: [`firmware/lib/SerialCommand/`](firmware/lib/SerialCommand/) is LGPL-3.0-or-later, and the bootloader binaries in [`firmware/bootloader/bin/`](firmware/bootloader/bin/) contain Adafruit (MIT) and Nordic SoftDevice (Nordic 5-clause) code.
+Exception: the bootloader binaries in [`firmware/bootloader/bin/`](firmware/bootloader/bin/) contain Adafruit (MIT) and Nordic SoftDevice (Nordic 5-clause) code.
 
 CERN-OHL-S is strongly reciprocal. If you distribute boards or pedals made from a modified version of this design, you must publish the complete modified design under CERN-OHL-S-2.0 and mark each product with where that source can be found.
 

@@ -8,16 +8,16 @@ TapDancer runs on a Seeed XIAO nRF52840 with the Adafruit nRF52 Arduino core, th
 |---|---|
 | `src/main.cpp` | `setup()` and `loop()`: buttons, LEDs, battery, config jumpers, auto-off, power, watchdog |
 | `src/ble_svc.cpp` | BLE services (HID, Battery, UART, DFU, Device Info), connections, pairing prompt, sending key reports |
-| `src/command.cpp` | Text command protocol of the companion app (`S#…` set, `G#…` get, `P#…` push), deferred tasks, multi-app sync |
+| `src/command.cpp` | Binary command protocol of the companion app ([PROTOCOL.md](PROTOCOL.md)): handler table, deferred tasks, multi-app sync |
 | `src/settings.cpp` | Settings in RAM and in flash: defaults, load, CRC check, commit, flush |
 | `lib/keyreport` | Combining the keys of all held buttons into one HID keyboard report |
 | `lib/levels` | Jumper ADC reading to config index, battery voltage to percent |
-| `lib/parse` | Strict integer parsing of command arguments |
+| `lib/proto` | Protocol definitions, frame reader/writer and the frame assembler |
 | `lib/soft_timer` | Polled software timers on `millis()`, safe across wraparound |
 | `lib/crc` | CRC-16/ARC (generated with pycrc) |
 | `lib/debug` | Log macros with compile-time levels |
 
-Everything in `lib/` except `SerialCommand` and `debug` builds without Arduino and is unit tested on the host (see [Testing](#testing)).
+Everything in `lib/` except `debug` builds without Arduino and is unit tested on the host (see [Testing](#testing)).
 
 ## Execution model
 
@@ -32,7 +32,7 @@ SoftDevice events ──► Bluefruit BLE task ──► Bluefruit callback task
 - **`loop()`** is a polled super loop. Each pass feeds the watchdog, then runs the prompts, buttons, battery, config jumpers, command parsing and deferred tasks. Nothing in it waits for long.
 - **The callback task** runs Bluefruit's deferred callbacks. It only records events (counters, queue entries, the pairing request) for `loop()` to act on.
 - The only data shared between tasks:
-  - `g_uart_rx_queue`, a FreeRTOS queue of complete command lines.
+  - `g_uart_rx_queue`, a FreeRTOS queue of complete command frames.
   - `g_pairing_state`, `volatile`, written by both sides as a handshake.
   - Counters and epochs (`g_conn_change_count`, `g_uart_rx_epoch`), `volatile` and only ever compared for change.
 
@@ -40,11 +40,11 @@ SoftDevice events ──► Bluefruit BLE task ──► Bluefruit callback task
 
 Several centrals (for example a phone and a PC running the app) can be connected at once, and BLE writes can split a command anywhere.
 
-1. `uart_rx_cb` (callback task) appends the bytes to a per-connection line buffer. On `\n` it pushes the line, tagged with its connection handle, onto the queue.
-2. `loop()` drains the queue with `ble_uart_process`, feeding each line to the `SerialCommand` parser. While a line is processed, `ble_uart_reply_conn()` names its sender.
-3. Handlers reply with `cmd_send_chunked`, which splits the reply into MTU-sized notifications to that sender only. Pushed messages (`P#…`, config sync) go to every connection that has sent a command, i.e. runs the app.
+1. `uart_rx_cb` (callback task) feeds the bytes to a per-connection frame assembler (`proto_rx`), which uses the length in the header. A complete frame is pushed, tagged with its connection handle, onto the queue.
+2. `loop()` drains the queue with `ble_uart_process` and passes each frame to `cmd_handle_frame`. While a frame is handled, `ble_uart_reply_conn()` names its sender.
+3. `cmd_handle_frame` looks the opcode up in a handler table. A handler reads its payload, checks the exact length and every range before it changes anything, and returns a status. The response (status plus data) is built in one buffer and sent with `cmd_send_chunked`, which splits it into MTU-sized notifications to that sender only. Pushes go to every connection that has sent a command, i.e. runs the app.
 
-A disconnect bumps the connection's *epoch*, so a half-received line from a previous connection with the same handle is dropped instead of being completed by the next one.
+A disconnect bumps the connection's *epoch*, so a half-received frame from a previous connection with the same handle is dropped instead of being completed by the next one. A partial frame is also dropped after 1 s without data, and an oversized one is skipped by its length, so the stream resyncs after garbage.
 
 ### Pairing
 
@@ -73,10 +73,10 @@ There are three copies of the settings:
 
 ```
 app command ──► settings (RAM, live)
-                   │ settings_commit()      (S#…, "save")
+                   │ settings_commit()      (setters with COMMIT, SAVE)
                    ▼
                 g_saved (RAM, saved)  ──► settings_revert() restores it
-                   │ settings_flush()       (power-off, reset, S#S_FLE 1)
+                   │ settings_flush()       (power-off, reset, SAVE with FLASH)
                    ▼
                 settings.bin (flash)
 ```
@@ -107,7 +107,7 @@ app command ──► settings (RAM, live)
 | Polled super loop with callbacks that only record | Simple to reason about: one task owns the state, the others hand over data | Every step in `loop()` has to stay short |
 | Deferred flash writes | Speed, flash wear, no key latency | Changes not yet flushed are lost on a crash or battery pull |
 | Raw struct in flash | Small, fast, trivially versioned | No migration between versions: a layout change resets the settings |
-| Text command protocol | Easy to debug over USB serial and from the app | More bytes on air than a binary protocol |
+| Binary command protocol with length-prefixed frames | About a third of the bytes of the old text format, exact length and range checks, request/response matching by `seq` | Not human-readable: needs the frame logs or a decoder to debug |
 
 ## Known limitations
 
