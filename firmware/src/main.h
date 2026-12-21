@@ -38,6 +38,10 @@
 /// [OPT] How long to display the battery level after startup using the leds in ms.
 #define TIME_DISPLAY_BATTERY_VOLTAGE_MS            3000
 
+/// [OPT] Auto-off warning: number of led toggles and their interval in ms.
+#define AUTO_OFF_WARNING_TOGGLES                   32
+#define AUTO_OFF_WARNING_BLINK_MS                  200
+
 /* ---------------------------- BATTERY SETTINGS ---------------------------- */
 /// [OPT] Battery level thresholds.
 #define BAT_FULL_MV                                4200.0f

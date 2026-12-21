@@ -48,6 +48,11 @@ static volatile enum pairing_status g_pairing_state = PAIRING_IDLE;
 
 // UART routing. Several centrals can be connected at once, so incoming bytes
 // are assembled into lines per connection (in the Bluefruit callback task).
+// Pairing prompt blink timing.
+#define PAIRING_BLINK_ASK_MS     120
+#define PAIRING_BLINK_CONFIRM_MS 60
+#define PAIRING_CONFIRM_TOGGLES  8
+
 #define UART_RX_LINE_LEN  128 ///< Longer lines are truncated (the parser takes 64).
 #define UART_RX_QUEUE_LEN 8   ///< Complete lines waiting for the main loop.
 struct uart_rx_line {
@@ -267,12 +272,10 @@ bool ble_pair_passkey_cb(uint16_t conn_hdl, uint8_t const passkey[6], bool match
     LOGD("", "");
     LOGD(MODULE_NAME, "Match request: %u", match_request);
 
-    // Signal to the main loop that there is a pending paring request.
-    // In the main loop, if there is a pairing request, the pairing process is started.
-    // It calls the function ble_handle_pairing_request().
-    // This function sets the global variable g_pairing_state to PAIRING_CONFIRMED or PAIRING_TIMEOUT.
+    // This deferred callback task waits while ble_pairing_process() in the main
+    // loop asks the user and sets PAIRING_CONFIRMED or PAIRING_TIMEOUT. The main
+    // loop keeps feeding the watchdog, so a hang there still resets the device.
     while (g_pairing_state == PAIRING_REQUEST) {
-        watchdog_feed();
         delay(100);
     }
 
@@ -307,10 +310,6 @@ void ble_secured_conn_cb(uint16_t conn_hdl) {
 
 void ble_stop_advertising_cb(void) {
     LOGD(MODULE_NAME, "Stop advertising callback");
-}
-
-enum pairing_status ble_get_pairing_state(void) {
-    return g_pairing_state;
 }
 
 uint8_t ble_get_connected(void) {
@@ -536,56 +535,69 @@ bool ble_keyboard_report_is_consumer_key(hid_keyboard_report_t* keyboard_report)
     return (keyboard_report->keycode[5] == KEYCODE_CONSUMER_KEY);
 }
 
-void ble_handle_pairing_request(void) {
-    LOGI(MODULE_NAME, "Handling pairing request.");
+bool ble_pairing_process(void) {
+    enum phase { IDLE, ASK, CONFIRMED };
+    static enum phase phase = IDLE;
+    static bool released = false;
+    static bool toggle = false;
+    static uint8_t confirm_toggles = 0;
+    static soft_timer_t timer_timeout;
+    static soft_timer_t timer_blink;
 
-    // Wait for user confirmation.
-    soft_timer_t timer_pairing_timeout;
-    bool toggle = true;
-    uint8_t button_pressed_state = 0;
-
-    timer_set_relative_s(&timer_pairing_timeout, BLE_PAIRING_CONFIRMATION_TIMEOUT_S);
-    leds_enable(false);
-
-    while (true) {
-        watchdog_feed();
-
-        // Timeout after some time.
-        if (timer_is_expired(&timer_pairing_timeout)) {
-            g_pairing_state = PAIRING_TIMEOUT;
-            break;
+    if (phase == IDLE) {
+        if (g_pairing_state != PAIRING_REQUEST) {
+            return false;
         }
-
-        // Toggle and wait for button press.
-        leds_enable(toggle);
-        delay(120);
-        toggle = !toggle;
-
-        // Wait for button to be released if it was pressed.
-        if ((button_pressed_state == 0) && !any_button_pressed()) {
-            button_pressed_state = 1;
-            delay(120);
-        }
-
-        // Wait for button press.
-        if ((button_pressed_state == 1) && any_button_pressed()) {
-            leds_enable(false);
-            delay(120);
-            g_pairing_state = PAIRING_CONFIRMED;
-            break;
-        }
-    }
-
-    // Confirmation fast toggle.
-    if (g_pairing_state == PAIRING_CONFIRMED) {
+        LOGI(MODULE_NAME, "Handling pairing request.");
+        phase = ASK;
+        released = false;
         toggle = true;
-        for (int i = 0; i < 8; i++) {
-            leds_enable(toggle);
-            delay(60);
-            toggle = !toggle;
-        }
+        timer_set_relative_s(&timer_timeout, BLE_PAIRING_CONFIRMATION_TIMEOUT_S);
+        timer_set_relative_ms(&timer_blink, 0);
     }
-    leds_enable(false);
+
+    if (phase == ASK) {
+        if (timer_is_expired(&timer_timeout)) {
+            g_pairing_state = PAIRING_TIMEOUT;
+            leds_enable(false);
+            phase = IDLE;
+            return false;
+        }
+
+        // A press only counts once all buttons were released.
+        if (!released && !any_button_pressed()) {
+            released = true;
+        } else if (released && any_button_pressed()) {
+            g_pairing_state = PAIRING_CONFIRMED;
+            phase = CONFIRMED;
+            confirm_toggles = 0;
+            toggle = true;
+            leds_enable(false);
+            timer_set_relative_ms(&timer_blink, PAIRING_BLINK_ASK_MS);
+            return true;
+        }
+
+        if (timer_is_expired(&timer_blink)) {
+            leds_enable(toggle);
+            toggle = !toggle;
+            timer_set_relative_ms(&timer_blink, PAIRING_BLINK_ASK_MS);
+        }
+        return true;
+    }
+
+    // Confirmed: fast blink, then done.
+    if (timer_is_expired(&timer_blink)) {
+        if (confirm_toggles >= PAIRING_CONFIRM_TOGGLES) {
+            leds_enable(false);
+            phase = IDLE;
+            return false;
+        }
+        leds_enable(toggle);
+        toggle = !toggle;
+        confirm_toggles++;
+        timer_set_relative_ms(&timer_blink, PAIRING_BLINK_CONFIRM_MS);
+    }
+    return true;
 }
 
 bool ble_bdata_skip_field(File* file) {

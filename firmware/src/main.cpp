@@ -68,7 +68,7 @@ static void set_startup_timer(void);
 /* --------------------------------- DISPLAY -------------------------------- */
 static void led_enable(uint8_t led, bool enable);
 static void display_battery_level(void);
-static bool display_auto_off(void);
+static bool auto_off_process(void);
 static void display_battery_empty(void);
 static void display_config_changed(void);
 static void display_power_off(void);
@@ -167,31 +167,30 @@ void setup() {
 void loop() {
     static bool connection_status_changed = false;
     static uint8_t connections_prev = 0;
-    static bool startup_flag = true;
+    // Ignore buttons until all are released (after power-on and prompts).
+    static bool wait_for_release = true;
 
-    // Feed the dog.
+    // The only regular feed: a hang anywhere in the loop trips the watchdog.
     watchdog_feed();
 
     // Keep onboard leds off to save power.
     onboard_leds_disable();
 
-    /* ------------------------------- STARTUP ------------------------------ */
-    // Only accept button pressed if main button has been released once after startup.
-    if (startup_flag && !any_button_pressed()) {
-        startup_flag = false;
+    /* ------------------------------- PROMPTS ------------------------------ */
+    // Pairing confirmation and auto-off warning own the leds and buttons while active.
+    if (ble_pairing_process() || auto_off_process()) {
+        wait_for_release = true;
+        return;
     }
 
-    // Handle button events.
-    if (!startup_flag) {
+    /* ------------------------------- BUTTONS ------------------------------ */
+    if (wait_for_release && !any_button_pressed()) {
+        wait_for_release = false;
+    }
+    if (!wait_for_release) {
         for (int button = 0; button < BUTTON_NUM; button++) {
             buttons[button].loop();
         }
-    }
-
-    /* ------------------------------- PAIRING ------------------------------ */
-    // Triggered by the ble_pair_passkey_cb fuction.
-    if (ble_get_pairing_state() == PAIRING_REQUEST) {
-        ble_handle_pairing_request();
     }
 
     /* ----------------------------- STARTUP KEY ---------------------------- */
@@ -268,28 +267,6 @@ void loop() {
                 cmd_send_config(config_cur);
                 refresh_autooff_timer();
             }
-        }
-    }
-
-    /* ------------------------------ AUTO OFF ------------------------------ */
-    // Check if the auto-off timer has expired.
-    if (timer_is_expired(&timer_autooff) && (settings->configs[config_cur].time_autooff_s != 0)) {
-
-        // The auto-off function can be aborted by clicking the main button.
-        if (!display_auto_off()) {
-            LOGD(MODULE_NAME,
-                 "Auto-off timer expired after %lus, turning off if not connected to 5V USB.",
-                 settings->configs[config_cur].time_autooff_s);
-            delay(100);
-            power_off();
-
-            // If connected to 5V USB, just continue.
-            delay(100);
-            power_enable(true);
-            refresh_autooff_timer();
-        } else {
-            LOGI(MODULE_NAME, "Auto-off aborted!");
-            refresh_autooff_timer();
         }
     }
 
@@ -564,31 +541,53 @@ static void display_battery_level(void) {
     }
 }
 
-static bool display_auto_off(void) {
-    bool auto_off_aborted = false;
-    uint32_t blink_timer = 0;
-    bool toggle = true;
-    for (int i = 0; i < (16 * 2);) {
-        watchdog_feed();
-        if (any_button_pressed()) {
-            auto_off_aborted = true;
-            while (any_button_pressed()) {
-                watchdog_feed();
-                delay(50);
-            }
-            delay(100);
-            break;
-        }
+/// Blink a warning once the auto-off timer expires, then power off; any
+/// button press aborts it. Non-blocking. @return true while the warning runs.
+static bool auto_off_process(void) {
+    static bool active = false;
+    static uint8_t toggles = 0;
+    static soft_timer_t timer_blink;
 
-        if ((millis() - blink_timer) > 200) {
-            blink_timer = millis();
-            leds_enable(toggle);
-            toggle = !toggle;
-            i++;
+    if (!active) {
+        if (settings->configs[config_cur].time_autooff_s == 0 || !timer_is_expired(&timer_autooff)) {
+            return false;
         }
+        active = true;
+        toggles = 0;
+        timer_set_relative_ms(&timer_blink, 0);
     }
+
+    if (any_button_pressed()) {
+        active = false;
+        leds_enable(false);
+        LOGI(MODULE_NAME, "Auto-off aborted!");
+        refresh_autooff_timer();
+        return true; // Consume this pass so the abort press isn't sent as a key.
+    }
+
+    if (!timer_is_expired(&timer_blink)) {
+        return true;
+    }
+    if (toggles < AUTO_OFF_WARNING_TOGGLES) {
+        leds_enable((toggles % 2) == 0);
+        toggles++;
+        timer_set_relative_ms(&timer_blink, AUTO_OFF_WARNING_BLINK_MS);
+        return true;
+    }
+
+    active = false;
     leds_enable(false);
-    return auto_off_aborted;
+    LOGD(MODULE_NAME,
+         "Auto-off timer expired after %lus, turning off if not connected to 5V USB.",
+         settings->configs[config_cur].time_autooff_s);
+    delay(100);
+    power_off();
+
+    // Still running: powered by USB, so carry on.
+    delay(100);
+    power_enable(true);
+    refresh_autooff_timer();
+    return false;
 }
 
 static void display_battery_empty(void) {
