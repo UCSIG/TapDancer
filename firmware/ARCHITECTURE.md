@@ -100,10 +100,11 @@ app command ──► settings (RAM, live)
   | `delay(1)` per loop pass | 4.16 mA |
   | Sleep in the idle hook | 1.46 mA |
   | Slow advertising after 15 s | 1.0 mA |
-  | Peripheral latency 16 (now 4, for faster app sync) | 822 µA |
+  | Peripheral latency 16 | 822 µA |
   | Loop pass every 10 ms | 560 µA |
+  | Peripheral latency 4, for faster app sync | 680 µA |
 
-  That is about 2100 h (almost 90 days) connected on a 1200 mAh cell, up from about 270 h. Advertising with fading LEDs has not been re-measured.
+  That is about 1750 h (about 73 days) connected on a 1200 mAh cell, up from about 270 h. Advertising with fading LEDs has not been re-measured.
 - Auto-off (15 min by default, per config) blinks a warning for 6.4 s, which any button press aborts. While nothing is connected it turns off after 5 min at the latest. Below 2.9 V the pedal disconnects and powers off.
 - LEDs: the battery level for 3 s after power-on (a low battery blinks its single LED, faster below 3.1 V). While nothing is connected, the battery LEDs fade in and out (hardware PWM); once connected they are off.
 
