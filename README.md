@@ -123,6 +123,9 @@ The firmware is a PlatformIO project using the Arduino framework on the Adafruit
 - Board `xiaoble_adafruit`, SoftDevice S140 v7.3.0
 - Configurations stored in LittleFS on internal flash (approx. 28 kB)
 - BLE services: HID keyboard and consumer control, Battery Service, Nordic UART Service (configuration)
+- Unit tests for the hardware-independent code: `pio test -d firmware -e native`
+
+How the firmware is structured, and why, is described in [`firmware/ARCHITECTURE.md`](firmware/ARCHITECTURE.md).
 
 The device requires a patched Adafruit nRF52 bootloader (0.9.2 with TapDancer fixes for BLE OTA and USB updates, released as 0.9.4). The patch and prebuilt binaries are in [`firmware/bootloader/`](firmware/bootloader/).
 
