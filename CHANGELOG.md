@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Delete saved devices from the devices screen.
+
 ### Changed
 
 - Binary command protocol between app and firmware, replacing the text format: about a third of the bytes on air, a status code for every request, and sequence numbers. App and firmware must be updated together; the app still reads the version of old firmware to offer the update.

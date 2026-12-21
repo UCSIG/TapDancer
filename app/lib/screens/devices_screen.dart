@@ -234,6 +234,28 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
     );
   }
 
+  /// Asks for confirmation, then deletes [device] from the known devices.
+  Future<void> _deleteDevice(TapDancerDevice device) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Delete ${device.displayName}?'),
+        content: Text(
+          '${device.connected ? 'The device will be disconnected and ' : 'The device will be '}'
+          'removed from your saved devices, including its name and auto-connect setting. '
+          'Config backups are kept.\n\n'
+          'To stop it working as a keyboard, also remove it in the system Bluetooth settings.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          ElevatedButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Delete')),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    await ref.read(bleProvider.notifier).deleteDevice(device.id);
+  }
+
   Widget _deviceCard(TapDancerDevice device, {required bool active}) {
     final isConnected = device.connected;
     final setupOngoing = device.setupOngoing;
@@ -391,6 +413,13 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                         "Out of range",
                         style: AppTextStyles.bodyMedium.copyWith(color: AppColor.textSecondary),
                       ),
+                    ),
+                  if (device.saved)
+                    IconButton(
+                      tooltip: 'Delete device',
+                      icon: const Icon(Icons.delete_outline),
+                      color: AppColor.textSecondary,
+                      onPressed: (setupOngoing || disconnecting) ? null : () => _deleteDevice(device),
                     ),
                 ],
               ),

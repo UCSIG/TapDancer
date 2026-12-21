@@ -1018,6 +1018,28 @@ class BLENotifier extends StateNotifier<BLEState> {
 
   bool getSavedFlag(String deviceId) => _deviceById(deviceId)?.saved ?? false;
 
+  /// Deletes a known device: disconnects it and drops everything stored about
+  /// it (name, auto-connect). If it is still nearby, the scan lists it again
+  /// as available. Config backups are kept.
+  Future<void> deleteDevice(String deviceId) async {
+    final d = _deviceById(deviceId);
+    if (d == null) return;
+    _logger.d("Deleting ${_dbg(d)}");
+
+    d.autoConnect = false;
+    d.reconnect = false;
+    if (d.connected || d.setupOngoing) {
+      await disconnectDevice(d.id);
+    }
+
+    final key = d.id.toLowerCase();
+    _devices.remove(key);
+    _parsers.remove(key);
+    _reconnectBackoff.remove(key);
+    await _persistDevices();
+    _emit();
+  }
+
   /// Sets or clears a custom name. Naming a device also saves it.
   Future<void> setCustomName(String deviceId, String? name) async {
     final d = _deviceById(deviceId);
