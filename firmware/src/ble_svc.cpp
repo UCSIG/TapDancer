@@ -229,7 +229,7 @@ void ble_connect_cb(uint16_t conn_handle) {
     char central_name[64] = {0};
     connection->getPeerName(central_name, sizeof(central_name));
     // Supervision timeout: 10 ms unit.
-    connection->requestConnectionParameter(9, 2, BLE_SUPERVISION_TIMEOUT_MS / 10);
+    connection->requestConnectionParameter(BLE_CONN_INTERVAL, BLE_PERIPHERAL_LATENCY, BLE_SUPERVISION_TIMEOUT_MS / 10);
 
     LOGI(MODULE_NAME, "[%lu] Connected to %s", conn_handle, central_name);
     g_conn_change_count++;

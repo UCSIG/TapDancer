@@ -104,6 +104,13 @@
 /// [OPT] Timeout after which the process to delete bonding info is terminated in s.
 #define BLE_TIMEOUT_DELETE_BONDING_INFO_S          ((uint32_t)30)
 
+/// [OPT] Requested connection interval in 1.25 ms units, and connection events the
+/// pedal may skip while it has nothing to send. Key presses still go out at the next
+/// event; only data from the host can wait up to interval * (latency + 1).
+/// The host decides, so check the granted values in the log.
+#define BLE_CONN_INTERVAL                          9
+#define BLE_PERIPHERAL_LATENCY                     16
+
 /// [OPT] Interval after which the connection is closed if not in range in ms.
 #define BLE_SUPERVISION_TIMEOUT_MS                 ((uint32_t)4000)
 
