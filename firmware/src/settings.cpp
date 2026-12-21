@@ -52,6 +52,7 @@ settings_set_consumer_key(uint8_t config_num, enum buttons button, enum click_ty
 static crc_t settings_calculate_crc(uint8_t* array, size_t len);
 static bool settings_load(void);
 static bool settings_write_file(struct settings* s);
+static void settings_remove_file(void);
 
 static void settings_print_user_configs(void);
 
@@ -225,26 +226,28 @@ static bool settings_load(void) {
     // Only copy the temp settings to the main settings object if the crc is valid.
     struct settings settings_temp;
 
-    g_file.read((uint8_t*)&settings_temp, sizeof(settings_temp));
+    int size_read = g_file.read((uint8_t*)&settings_temp, sizeof(settings_temp));
     g_file.close();
+
+    // A file of another layout (e.g. older firmware) has another size.
+    if (size_read != (int)sizeof(settings_temp)) {
+        LOGW(MODULE_NAME, "Size mismatch (file %d, expected %u)!", size_read, (unsigned)sizeof(settings_temp));
+        settings_remove_file();
+        return false;
+    }
 
     // Verify CRC.
     crc_t crc = settings_calculate_crc((uint8_t*)&settings_temp, sizeof(settings_temp) - sizeof(settings_temp.crc));
     if (crc != settings_temp.crc) {
-        LOGW(MODULE_NAME, "CRC mismatch! Removing settings file " SETTINGS_FILENAME);
-
-        // Remove the corrupted file, use default settings and try again next time.
-        settings_factory_reset();
+        LOGW(MODULE_NAME, "CRC mismatch!");
+        settings_remove_file();
         return false;
     }
 
     // Reject settings written by a different firmware version.
     if (settings_temp.version != SETTINGS_VERSION) {
-        LOGW(MODULE_NAME,
-             "Settings version mismatch (file %u, firmware %u)! Removing " SETTINGS_FILENAME,
-             settings_temp.version,
-             SETTINGS_VERSION);
-        settings_factory_reset();
+        LOGW(MODULE_NAME, "Version mismatch (file %u, firmware %u)!", settings_temp.version, SETTINGS_VERSION);
+        settings_remove_file();
         return false;
     }
 
@@ -325,7 +328,14 @@ void settings_set_config(struct settings* settings_in) {
 }
 
 void settings_factory_reset(void) {
+    // Erases everything, including the BLE bonds.
     InternalFS.format();
+}
+
+/// Remove only the settings file; bonds on the same filesystem are kept.
+static void settings_remove_file(void) {
+    LOGW(MODULE_NAME, "Removing " SETTINGS_FILENAME ", using defaults");
+    InternalFS.remove(SETTINGS_FILENAME);
 }
 
 void settings_reset_config(uint8_t config_num) {
