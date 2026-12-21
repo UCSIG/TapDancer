@@ -9,7 +9,7 @@
 #include "soft_timer.h"
 #include "keyreport.h"
 #include "proto.h"
-#include "hci_reason.h"
+#include "ble_reason.h"
 #include <bluefruit.h>
 #include <Adafruit_LittleFS.h>
 #include <InternalFileSystem.h>
@@ -253,7 +253,7 @@ void ble_restart_advertising(uint16_t timeout) {
 }
 
 void ble_disconnect_cb(uint16_t conn_handle, uint8_t reason) {
-    LOGI(MODULE_NAME, "[%lu] Disconnected: %s (0x%02X)", conn_handle, hci_reason_str(reason), reason);
+    LOGI(MODULE_NAME, "[%lu] Disconnected: %s (0x%02X)", conn_handle, ble_hci_reason_str(reason), reason);
 
     // Drop any partial UART frame of this connection.
     if (conn_handle < BLE_MAX_CONNECTION) {
@@ -300,8 +300,11 @@ void ble_pair_passkey_req_cb(uint16_t conn_hdl, uint8_t passkey[6]) {
 }
 
 void ble_pair_complete_cb(uint16_t conn_hdl, uint8_t auth_status) {
-    LOGD(MODULE_NAME, "[%lu] Pairing complete callback", conn_hdl);
-    LOGD(MODULE_NAME, "Authentication status: %u", auth_status);
+    if (auth_status == BLE_GAP_SEC_STATUS_SUCCESS) {
+        LOGD(MODULE_NAME, "[%lu] Pairing complete", conn_hdl);
+    } else {
+        LOGW(MODULE_NAME, "[%lu] Pairing failed: %s (0x%02X)", conn_hdl, ble_pairing_status_str(auth_status), auth_status);
+    }
 }
 
 void ble_secured_conn_cb(uint16_t conn_hdl) {

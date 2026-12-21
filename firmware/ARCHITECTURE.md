@@ -11,7 +11,7 @@ TapDancer runs on a Seeed XIAO nRF52840 with the Adafruit nRF52 Arduino core, th
 | `src/command.cpp` | Binary command protocol of the companion app ([PROTOCOL.md](PROTOCOL.md)): handler table, deferred tasks, multi-app sync |
 | `src/settings.cpp` | Settings in RAM and in flash: defaults, load, CRC check, commit, flush |
 | `lib/keyreport` | Combining the keys of all held buttons into one HID keyboard report |
-| `lib/hci_reason` | Readable text for BLE HCI status codes (disconnect reasons in the log) |
+| `lib/ble_reason` | Readable text for BLE status codes in the log (disconnect reasons, pairing failures) |
 | `lib/levels` | Jumper ADC reading to config index, battery voltage to percent |
 | `lib/proto` | Protocol definitions, frame reader/writer and the frame assembler |
 | `lib/soft_timer` | Polled software timers on `millis()`, safe across wraparound |
