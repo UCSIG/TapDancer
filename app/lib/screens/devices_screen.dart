@@ -30,6 +30,10 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
 
   Timer? _redrawTimer;
 
+  /// Selection mode for deleting saved devices; holds lowercased ids.
+  bool _selecting = false;
+  final Set<String> _selected = {};
+
   void _cancelSubscriptions() {
     _redrawTimer?.cancel();
   }
@@ -82,23 +86,29 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
       }
     }
 
+    // Only saved devices can be deleted; leave selection mode once none are left.
+    final savedIds = {for (final d in bleState.devices.where((d) => d.saved)) d.id.toLowerCase()};
+    _selected.retainAll(savedIds);
+    if (_selecting && savedIds.isEmpty) _selecting = false;
+
     final sections = <Widget>[];
     void addSection(String title, List<TapDancerDevice> devices) {
+      if (_selecting) devices = devices.where((d) => d.saved).toList();
       if (devices.isEmpty) return;
       sections.add(_buildSectionHeader(title, devices.length));
       for (final d in devices) {
         sections.add(Padding(
           padding: const EdgeInsets.only(bottom: AppSizing.paddingSmall),
-          child: _deviceCard(d, active: isActive(d)),
+          child: _selecting ? _selectableCard(d, active: isActive(d)) : _deviceCard(d, active: isActive(d)),
         ));
       }
     }
 
     addSection('Connected', connected);
     addSection('Saved', saved);
-    addSection('Available', available);
+    if (!_selecting) addSection('Available', available);
 
-    if (kIsWeb && sections.isNotEmpty) {
+    if (kIsWeb && sections.isNotEmpty && !_selecting) {
       sections.add(Padding(
         padding: const EdgeInsets.only(top: AppSizing.paddingMedium),
         child: Center(child: _pairWebButton()),
@@ -107,25 +117,54 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
 
     final bleUnavailable = bleState.bleOff || bleState.blePermissionDenied || bleState.bleUnsupported;
 
-    return GradientScaffold(
-      appBar: AppBarWidget(
-        title: "Devices",
-      ),
-      body: bleUnavailable
-          ? _buildBleUnavailable(bleState)
-          : RefreshIndicator(
-              onRefresh: () async {
-                setState(() {}); // Redraw UI on pull-to-refresh
-                await Future.delayed(const Duration(milliseconds: 500));
-              },
-              child: LayoutBuilder(
-                builder: (context, constraints) => ListView(
-                  physics: const AlwaysScrollableScrollPhysics(),
-                  padding: const EdgeInsets.fromLTRB(AppSizing.paddingMedium, 0, AppSizing.paddingMedium, AppSizing.paddingMedium),
-                  children: sections.isEmpty ? [SizedBox(height: constraints.maxHeight, child: _buildEmptyState())] : sections,
+    return PopScope(
+      // Back leaves selection mode first.
+      canPop: !_selecting,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _exitSelection();
+      },
+      child: GradientScaffold(
+        appBar: _selecting
+            ? AppBarWidget(
+                title: _selected.isEmpty ? "Select devices" : "${_selected.length} selected",
+                actions: [
+                  TextButton(onPressed: _exitSelection, child: const Text('Cancel')),
+                  TextButton(
+                    onPressed: _selected.isEmpty ? null : _deleteSelected,
+                    style: TextButton.styleFrom(foregroundColor: AppColor.error),
+                    child: const Text('Delete'),
+                  ),
+                  const SizedBox(width: AppSizing.paddingSmall),
+                ],
+              )
+            : AppBarWidget(
+                title: "Devices",
+                actions: [
+                  if (savedIds.isNotEmpty)
+                    IconButton(
+                      tooltip: 'Delete devices',
+                      icon: const Icon(Icons.delete_outline),
+                      onPressed: () => setState(() => _selecting = true),
+                    ),
+                  const SizedBox(width: AppSizing.paddingSmall),
+                ],
+              ),
+        body: bleUnavailable
+            ? _buildBleUnavailable(bleState)
+            : RefreshIndicator(
+                onRefresh: () async {
+                  setState(() {}); // Redraw UI on pull-to-refresh
+                  await Future.delayed(const Duration(milliseconds: 500));
+                },
+                child: LayoutBuilder(
+                  builder: (context, constraints) => ListView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    padding: const EdgeInsets.fromLTRB(AppSizing.paddingMedium, 0, AppSizing.paddingMedium, AppSizing.paddingMedium),
+                    children: sections.isEmpty ? [SizedBox(height: constraints.maxHeight, child: _buildEmptyState())] : sections,
+                  ),
                 ),
               ),
-            ),
+      ),
     );
   }
 
@@ -234,17 +273,31 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
     );
   }
 
-  /// Asks for confirmation, then deletes [device] from the known devices.
-  Future<void> _deleteDevice(TapDancerDevice device) async {
+  void _exitSelection() => setState(() {
+        _selecting = false;
+        _selected.clear();
+      });
+
+  void _toggleSelected(TapDancerDevice device) => setState(() {
+        final key = device.id.toLowerCase();
+        if (!_selected.remove(key)) _selected.add(key);
+      });
+
+  /// Asks for confirmation, then deletes the selected devices.
+  Future<void> _deleteSelected() async {
+    final ble = ref.read(bleProvider);
+    final devices = [for (final id in _selected) ble.deviceById(id)].whereType<TapDancerDevice>().toList();
+    if (devices.isEmpty) return;
+    final anyConnected = devices.any((d) => d.connected || d.setupOngoing);
+
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text('Delete ${device.displayName}?'),
+        title: Text(devices.length == 1 ? 'Delete ${devices.first.displayName}?' : 'Delete ${devices.length} devices?'),
         content: Text(
-          '${device.connected ? 'The device will be disconnected and ' : 'The device will be '}'
-          'removed from your saved devices, including its name and auto-connect setting. '
-          'Config backups are kept.\n\n'
-          'To stop it working as a keyboard, also remove it in the system Bluetooth settings.',
+          '${anyConnected ? 'Connected devices will be disconnected. ' : ''}'
+          'Their names and auto-connect settings are removed. Config backups are kept.\n\n'
+          'To stop a device working as a keyboard, also remove it in the system Bluetooth settings.',
         ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
@@ -253,7 +306,48 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
       ),
     );
     if (confirmed != true || !mounted) return;
-    await ref.read(bleProvider.notifier).deleteDevice(device.id);
+
+    final notifier = ref.read(bleProvider.notifier);
+    for (final d in devices) {
+      await notifier.deleteDevice(d.id);
+    }
+    if (mounted) _exitSelection();
+  }
+
+  /// A saved device in selection mode: tap anywhere to toggle its checkbox.
+  Widget _selectableCard(TapDancerDevice device, {required bool active}) {
+    final selected = _selected.contains(device.id.toLowerCase());
+    final inactive = !device.connected && !active;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(AppSizing.radiusLarge),
+        onTap: () => _toggleSelected(device),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: AppSizing.paddingMedium, vertical: AppSizing.paddingMedium),
+          decoration: AppContainer.surface(isActive: selected),
+          child: Row(
+            children: [
+              Checkbox(value: selected, onChanged: (_) => _toggleSelected(device)),
+              const SizedBox(width: AppSizing.paddingSmall),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      device.displayName,
+                      overflow: TextOverflow.ellipsis,
+                      style: inactive ? AppTextStyles.headerMedium.copyWith(color: AppColor.textSecondary) : AppTextStyles.headerMedium,
+                    ),
+                    Text(device.id.toUpperCase(), maxLines: 1, overflow: TextOverflow.ellipsis, style: AppTextStyles.caption),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   Widget _deviceCard(TapDancerDevice device, {required bool active}) {
@@ -413,13 +507,6 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                         "Out of range",
                         style: AppTextStyles.bodyMedium.copyWith(color: AppColor.textSecondary),
                       ),
-                    ),
-                  if (device.saved)
-                    IconButton(
-                      tooltip: 'Delete device',
-                      icon: const Icon(Icons.delete_outline),
-                      color: AppColor.textSecondary,
-                      onPressed: (setupOngoing || disconnecting) ? null : () => _deleteDevice(device),
                     ),
                 ],
               ),
