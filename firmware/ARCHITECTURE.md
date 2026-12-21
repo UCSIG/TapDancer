@@ -30,7 +30,7 @@ SoftDevice events ──► Bluefruit BLE task ──► Bluefruit callback task
                                               UART RX callbacks)
 ```
 
-- **`loop()`** is a polled super loop. Each pass feeds the watchdog, then runs the prompts, buttons, battery, config jumpers, command parsing and deferred tasks. Nothing in it waits for long.
+- **`loop()`** is a polled super loop. Each pass feeds the watchdog, then runs the prompts, buttons, battery, config jumpers, command parsing and deferred tasks, and then sleeps for `LOOP_SLEEP_MS` (10 ms). Nothing in it waits for long.
 - **The callback task** runs Bluefruit's deferred callbacks. It only records events (counters, queue entries, the pairing request) for `loop()` to act on.
 - The only data shared between tasks:
   - `g_uart_rx_queue`, a FreeRTOS queue of complete command frames.
@@ -90,7 +90,20 @@ app command ──► settings (RAM, live)
 
 - The board holds its own power on through `PIN_POWER_EN`. Releasing it switches the pedal off (0.16 µA). On USB power the MCU keeps running, so the firmware notices that and carries on.
 - The DC-DC converter is enabled and the onboard LEDs are kept off. The battery voltage divider can be switched off with `PIN_VOLT_DIV_EN`.
-- Measured: 3.2 mA connected, about 10 mA advertising with LEDs, so about 370 h connected on a 1200 mAh cell.
+- The CPU sleeps whenever no task is ready: `idle.cpp` overrides the FreeRTOS idle hook to wait for the next event. Without it, FreeRTOS only sleeps for idle periods of 2+ ticks and the idle task spins through shorter ones. The hook also clears pending FPU exceptions, which would otherwise wake the CPU immediately after float math.
+- Radio: fast advertising (20 ms) only for 15 s after power-on, a connect or a disconnect, then 417.5 ms. The pedal requests a peripheral latency of 16, so it skips connection events while it has nothing to send; key presses still go out at the next event.
+- Measured connected to one host at +8 dBm (4 connections allowed), each step on top of the previous one:
+
+  | Change | Current |
+  |---|---|
+  | Before (CPU spinning in `loop()`) | 4.5 mA |
+  | `delay(1)` per loop pass | 4.16 mA |
+  | Sleep in the idle hook | 1.46 mA |
+  | Slow advertising after 15 s | 1.0 mA |
+  | Peripheral latency 16 | 822 µA |
+  | Loop pass every 10 ms | 560 µA |
+
+  That is about 2100 h (almost 90 days) connected on a 1200 mAh cell, up from about 270 h. Advertising with fading LEDs has not been re-measured.
 - Auto-off (15 min by default, per config) blinks a warning for 6.4 s, which any button press aborts. While nothing is connected it turns off after 5 min at the latest. Below 2.9 V the pedal disconnects and powers off.
 - LEDs: the battery level for 3 s after power-on (a low battery blinks its single LED, faster below 3.1 V). While nothing is connected, the battery LEDs fade in and out (hardware PWM); once connected they are off.
 

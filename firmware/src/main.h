@@ -75,7 +75,7 @@
 #define ADC_SAMPLE_INTERVAL_MS                     10
 
 /// [OPT] Sleep at the end of every loop pass in ms, so the CPU idles between passes.
-#define LOOP_SLEEP_MS                              1
+#define LOOP_SLEEP_MS                              10
 
 /// [OPT] Duration of stable config measurements until a config is considered valid in ms.
 #define CONFIG_STABLE_MS                           250
