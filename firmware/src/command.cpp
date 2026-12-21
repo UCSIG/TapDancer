@@ -32,6 +32,7 @@
 #include "settings.h"
 #include "debug.h"
 #include <SerialCommand.h>
+#include "parse.h"
 #include <Adafruit_LittleFS.h>
 #include <InternalFileSystem.h>
 using namespace Adafruit_LittleFS_Namespace;
@@ -161,7 +162,7 @@ static void cmd_S_CFG_NAME_set_cfg_name(const char* command);
 static void cmd_S_CFG_BTN_TIME_set_button_click_time(const char* command);
 
 /// Set keycodes for a button/click type in a configuration. (11 arguments)
-/// S#CFG_KEYS <cfg_num:int 0-15> <btn_num:int 0-2> <click_type:int 0-2> <modifier:int> <code1:int> ... <code6:int> <save_to_flash:bool 0|1>
+/// S#CFG_KEYS <cfg_num:int 0-15> <btn_num:int 0-2> <click_type:int 0-3> <modifier:int> <code1:int> ... <code6:int> <save_to_flash:bool 0|1>
 static void cmd_S_CFG_KEYS_set_keycodes(const char* command);
 
 /// Delete a configuration, resetting it to defaults and marking it unused. (2 arguments)
@@ -206,14 +207,15 @@ static void cmd_send_chunked_to(uint16_t conn_hdl, const uint8_t* buf, size_t le
 /// Check snprintf result for buffer overflow.
 static bool cmd_check_snprintf(const char* cmd_name, int idx, size_t remaining_space);
 
-/// Check if config number is valid.
-static bool cmd_check_config_num(uint32_t cfg_num);
+/// Read the next argument as an integer in [min, max].
+/// @return false if it is missing or invalid.
+static bool cmd_next_int(long min, long max, long* out);
 
-/// Check if button number is valid.
-static bool cmd_check_button_num(uint32_t btn_num);
+/// Like @ref cmd_next_int, but a missing argument yields @p fallback.
+static bool cmd_next_opt_int(long min, long max, long fallback, long* out);
 
-/// Check if click type is valid.
-static bool cmd_check_click_type(uint32_t click_type);
+/// NACK a command with missing or invalid arguments.
+static void cmd_reject_args(const char* command);
 
 /// Empty the command buffer.
 static void cmd_empty_buffer(void);
@@ -338,6 +340,25 @@ void cmd_process_sync(void) {
     }
 }
 
+/* ---------------------------- ARGUMENT PARSING ---------------------------- */
+static bool cmd_next_int(long min, long max, long* out) {
+    return parse_int(serialcommand.next(), min, max, out);
+}
+
+static bool cmd_next_opt_int(long min, long max, long fallback, long* out) {
+    char* arg = serialcommand.next();
+    if (arg == NULL) {
+        *out = fallback;
+        return true;
+    }
+    return parse_int(arg, min, max, out);
+}
+
+static void cmd_reject_args(const char* command) {
+    LOGE(MODULE_NAME, "%s: Missing or invalid arguments!", command);
+    cmd_send_ACK(command, false);
+}
+
 /* --------------------------------- SETTERS -------------------------------- */
 static void cmd_S_BLINK_blink_device(const char* command) {
     LOGD(MODULE_NAME, "%s", command);
@@ -360,8 +381,11 @@ static void cmd_S_T_OFF_turn_off(const char* command) {
 }
 
 static void cmd_S_S_FLE_save_settings(const char* command) {
-    char* arg = serialcommand.next();
-    bool to_flash = (arg != NULL) && (atoi(arg) != 0);
+    long to_flash;
+    if (!cmd_next_opt_int(0, 1, 0, &to_flash)) {
+        cmd_reject_args(command);
+        return;
+    }
 
     LOGD(MODULE_NAME, "%s: Saving settings%s", command, to_flash ? " to flash" : "");
     settings_commit();
@@ -380,18 +404,15 @@ static void cmd_S_L_FLE_load_settings(const char* command) {
 }
 
 static void cmd_S_N_RST_reset_device(const char* command) {
-    char* arg;
-    int save = 1;
-
-    // Check whether to save to flash.
-    arg = serialcommand.next();
-    if (arg != NULL) {
-        save = atoi(arg);
+    long save;
+    if (!cmd_next_opt_int(0, 1, 1, &save)) {
+        cmd_reject_args(command);
+        return;
     }
 
-    LOGD(MODULE_NAME, "%s: Resetting device%s", command, (save != 0) ? " and saving settings" : "");
+    LOGD(MODULE_NAME, "%s: Resetting device%s", command, save ? " and saving settings" : "");
 
-    if (save != 0) {
+    if (save) {
         settings_commit();
     }
     settings_flush();
@@ -412,454 +433,199 @@ static void cmd_S_F_RST_factory_reset(const char* command) {
 }
 
 static void cmd_S_ADV_start_advertising(const char* command) {
-    char* arg;
-    uint16_t timeout = 0;
-
-    // Get the advertising timeout.
-    arg = serialcommand.next();
-    if (arg != NULL) {
-        timeout = atoi(arg);
-    } else {
-        LOGE(MODULE_NAME, "%s: Missing argument: timeout (s)", command);
-        cmd_send_ACK(command, false);
+    long timeout_s;
+    if (!cmd_next_int(0, UINT16_MAX, &timeout_s)) {
+        cmd_reject_args(command);
         return;
     }
 
-    LOGD(MODULE_NAME, "%s: Starting advertising for %u seconds", command, timeout);
-    g_adv_timeout_s = timeout;
+    LOGD(MODULE_NAME, "%s: Starting advertising for %ld seconds", command, timeout_s);
+    g_adv_timeout_s = (uint16_t)timeout_s;
     cmd_request_task(CMD_TASK_RESTART_ADV);
     cmd_send_ACK(command, true);
 }
 
 /* ---------------------------- SETTERS - CONFIG ---------------------------- */
 static void cmd_S_CFG_set_config_index(const char* command) {
-    char* arg;
-    int arguments = 0;
-
-    uint8_t config = 0;
-    int save = 1;
-
-    arg = serialcommand.next();
-    if (arg != NULL) {
-        config = atoi(arg);
-        arguments++;
-    }
-
-    // Check whether to save to flash.
-    arg = serialcommand.next();
-    if (arg != NULL) {
-        save = atoi(arg);
-        arguments++;
-    }
-
-    if (arguments != 2) {
-        LOGE(MODULE_NAME, "%s: Invalid argument count: %d!", command, arguments);
-        cmd_send_ACK(command, false);
+    long config, save;
+    if (!cmd_next_int(0, CONFIG_NUM - 1, &config) || !cmd_next_int(0, 1, &save)) {
+        cmd_reject_args(command);
         return;
-    } else if (!cmd_check_config_num(config)) {
-        // Reject out-of-range indices: an invalid value would otherwise be
-        // persisted to settings->config_cur and indexed out of bounds on boot.
-        cmd_send_ACK(command, false);
-        return;
-    } else {
-        LOGD(MODULE_NAME, "%s: setting config index: %u", command, config);
-        settings->config_cur = config;
-        set_current_config(config);
-
-        // The new config may use different button click timings, so reinit the
-        // button behaviour (direct vs. indirect mode).
-        init_button_behaviour();
-        if (save != 0) {
-            settings_commit();
-        }
-        cmd_send_ACK(command, true);
     }
+
+    LOGD(MODULE_NAME, "%s: setting config index: %ld", command, config);
+    settings->config_cur = (uint8_t)config;
+    set_current_config((uint8_t)config);
+
+    // The new config may switch between direct and click mode.
+    init_button_behaviour();
+    if (save) {
+        settings_commit();
+    }
+    cmd_send_ACK(command, true);
 }
 
 static void cmd_S_CFG_BLE_CONS_set_max_ble_connections(const char* command) {
-    char* arg;
-    int arguments = 0;
-
-    uint8_t max_connections = DEFAULT_BLE_MAX_CONNECTIONS;
-    int save = 1;
-
-    // Get the ble connection nums.
-    arg = serialcommand.next();
-    if (arg != NULL) {
-        max_connections = atoi(arg);
-        arguments++;
-    }
-
-    // Check whether to save to flash.
-    arg = serialcommand.next();
-    if (arg != NULL) {
-        save = atoi(arg);
-        arguments++;
-    }
-
-    if (arguments != 2) {
-        LOGE(MODULE_NAME, "%s: Invalid argument count: %d!", command, arguments);
-        cmd_send_ACK(command, false);
+    long max_connections, save;
+    if (!cmd_next_int(1, BLE_MAX_CONNECTIONS_LIMIT, &max_connections) || !cmd_next_int(0, 1, &save)) {
+        cmd_reject_args(command);
         return;
-    } else {
-        LOGD(MODULE_NAME, "%s: ble max connections: %u", command, max_connections);
-        settings->ble_config.max_connections = max_connections;
-
-        if (save != 0) {
-            settings_commit();
-        }
-        cmd_send_ACK(command, true);
     }
+
+    LOGD(MODULE_NAME, "%s: ble max connections: %ld", command, max_connections);
+    settings->ble_config.max_connections = (uint8_t)max_connections;
+
+    if (save) {
+        settings_commit();
+    }
+    cmd_send_ACK(command, true);
 }
 
 static void cmd_S_CFG_BLE_TX_set_tx_power(const char* command) {
-    char* arg;
-    int arguments = 0;
-
-    int8_t tx_power = DEFAULT_BLE_TX_POWER;
-    int save = 1;
-
-    // Get the tx power (dBm).
-    arg = serialcommand.next();
-    if (arg != NULL) {
-        tx_power = atoi(arg);
-        arguments++;
-    }
-
-    // Check whether to save to flash.
-    arg = serialcommand.next();
-    if (arg != NULL) {
-        save = atoi(arg);
-        arguments++;
-    }
-
-    if (arguments != 2) {
-        LOGE(MODULE_NAME, "%s: Invalid argument count: %d!", command, arguments);
-        cmd_send_ACK(command, false);
+    long tx_power, save;
+    if (!cmd_next_int(INT8_MIN, INT8_MAX, &tx_power) || !cmd_next_int(0, 1, &save)) {
+        cmd_reject_args(command);
         return;
     }
 
-    LOGD(MODULE_NAME, "%s: ble tx power: %d dBm", command, tx_power);
+    LOGD(MODULE_NAME, "%s: ble tx power: %ld dBm", command, tx_power);
 
-    // Apply immediately. Rejects unsupported dBm levels, in which case neither
-    // the radio nor the stored setting is changed.
-    if (!ble_set_tx_power(tx_power)) {
+    // Rejects unsupported dBm levels, leaving radio and settings unchanged.
+    if (!ble_set_tx_power((int8_t)tx_power)) {
         cmd_send_ACK(command, false);
         return;
     }
-    settings->ble_config.tx_power = tx_power;
+    settings->ble_config.tx_power = (int8_t)tx_power;
 
-    if (save != 0) {
+    if (save) {
         settings_commit();
     }
     cmd_send_ACK(command, true);
 }
 
 static void cmd_S_CFG_A_OFF_set_auto_off(const char* command) {
-    char* arg;
-    int arguments = 0;
-
-    uint32_t cfg_num = 0;
-    uint32_t time_autooff_s = DEFAULT_TIME_AUTOOFF_S;
-    int save = 1;
-
-    // Get the config number.
-    arg = serialcommand.next();
-    if (arg != NULL) {
-        cfg_num = atoi(arg);
-        arguments++;
-    }
-
-    // Get the time.
-    arg = serialcommand.next();
-    if (arg != NULL) {
-        time_autooff_s = atoi(arg);
-        arguments++;
-    }
-
-    // Check whether to save to flash.
-    arg = serialcommand.next();
-    if (arg != NULL) {
-        save = atoi(arg);
-        arguments++;
-    }
-
-    if (arguments != 3) {
-        LOGE(MODULE_NAME, "%s: Invalid argument count: %d!", command, arguments);
-        cmd_send_ACK(command, false);
+    long cfg_num, time_autooff_s, save;
+    if (!cmd_next_int(0, CONFIG_NUM - 1, &cfg_num) || !cmd_next_int(0, TIME_AUTOOFF_MAX_S, &time_autooff_s) ||
+        !cmd_next_int(0, 1, &save)) {
+        cmd_reject_args(command);
         return;
-    } else {
-        if (!cmd_check_config_num(cfg_num)) {
-            cfg_num = 0;
-        }
-        LOGD(MODULE_NAME, "%s: [%lu] -> auto off time: %d s", command, cfg_num, time_autooff_s);
-        settings->configs[cfg_num].time_autooff_s = time_autooff_s;
-        settings->configs[cfg_num].in_use = 1;
-
-        if (save != 0) {
-            settings_commit();
-        }
-        cmd_send_ACK(command, true);
     }
+
+    LOGD(MODULE_NAME, "%s: [%ld] -> auto off time: %ld s", command, cfg_num, time_autooff_s);
+    settings->configs[cfg_num].time_autooff_s = (uint32_t)time_autooff_s;
+    settings->configs[cfg_num].in_use = 1;
+
+    if (save) {
+        settings_commit();
+    }
+    cmd_send_ACK(command, true);
 }
 
 static void cmd_S_CFG_NAME_set_cfg_name(const char* command) {
-    char* arg;
-    int arguments = 0;
+    long cfg_num, save;
+    char cfg_name[MAX_CONFIG_NAME_LEN];
 
-    uint32_t cfg_num = 0;
-    char cfg_name[MAX_CONFIG_NAME_LEN] = DEFAULT_CONFIG_NAME;
-    int save = 1;
-
-    // Get the config number.
-    arg = serialcommand.next();
-    if (arg != NULL) {
-        cfg_num = atoi(arg);
-        arguments++;
-    }
-
-    // Get the config name.
-    arg = serialcommand.next();
-    if (arg != NULL) {
-        strncpy(cfg_name, arg, MAX_CONFIG_NAME_LEN - 1);
-        cfg_name[MAX_CONFIG_NAME_LEN - 1] = '\0';
-        arguments++;
-    }
-
-    // Check whether to save to flash.
-    arg = serialcommand.next();
-    if (arg != NULL) {
-        save = atoi(arg);
-        arguments++;
-    }
-
-    if (arguments != 3) {
-        LOGE(MODULE_NAME, "%s: Invalid argument count: %d!", command, arguments);
-        cmd_send_ACK(command, false);
+    bool valid = cmd_next_int(0, CONFIG_NUM - 1, &cfg_num);
+    char* arg = serialcommand.next();
+    valid = valid && (arg != NULL) && cmd_next_int(0, 1, &save);
+    if (!valid) {
+        cmd_reject_args(command);
         return;
-    } else {
-        if (!cmd_check_config_num(cfg_num)) {
-            cfg_num = 0;
-        }
-
-        // Replace substitute character 0x1A with space.
-        for (size_t i = 0; i < strlen(cfg_name); i++) {
-            if (cfg_name[i] == 0x1A) {
-                cfg_name[i] = ' ';
-            }
-        }
-
-        LOGD(MODULE_NAME, "%s: [%lu] -> config name: '%s'", command, cfg_num, cfg_name);
-        strncpy(settings->configs[cfg_num].config_name, cfg_name, MAX_CONFIG_NAME_LEN);
-        settings->configs[cfg_num].in_use = 1;
-
-        if (save != 0) {
-            settings_commit();
-        }
-        cmd_send_ACK(command, true);
     }
+
+    strncpy(cfg_name, arg, MAX_CONFIG_NAME_LEN - 1);
+    cfg_name[MAX_CONFIG_NAME_LEN - 1] = '\0';
+
+    // The app sends spaces as the substitute character 0x1A.
+    for (size_t i = 0; cfg_name[i] != '\0'; i++) {
+        if (cfg_name[i] == 0x1A) {
+            cfg_name[i] = ' ';
+        }
+    }
+
+    LOGD(MODULE_NAME, "%s: [%ld] -> config name: '%s'", command, cfg_num, cfg_name);
+    strncpy(settings->configs[cfg_num].config_name, cfg_name, MAX_CONFIG_NAME_LEN);
+    settings->configs[cfg_num].in_use = 1;
+
+    if (save) {
+        settings_commit();
+    }
+    cmd_send_ACK(command, true);
 }
 
 static void cmd_S_CFG_BTN_TIME_set_button_click_time(const char* command) {
-    char* arg;
-    int arguments = 0;
-
-    uint32_t cfg_num = 0;
-    uint32_t btn_num = 0;
-    uint32_t timing_double_click_ms = BUTTON_DOUBLE_CLICK_MS;
-    uint32_t timing_long_click_ms = BUTTON_LONG_CLICK_MS;
-    int save = 1;
-
-    // Get the config number.
-    arg = serialcommand.next();
-    if (arg != NULL) {
-        cfg_num = atoi(arg);
-        arguments++;
-    }
-
-    // Get the button number.
-    arg = serialcommand.next();
-    if (arg != NULL) {
-        btn_num = atoi(arg);
-        arguments++;
-    }
-
-    // Get the timing.
-    arg = serialcommand.next();
-    if (arg != NULL) {
-        timing_double_click_ms = atoi(arg);
-        arguments++;
-    }
-
-    // Get the timing.
-    arg = serialcommand.next();
-    if (arg != NULL) {
-        timing_long_click_ms = atoi(arg);
-        arguments++;
-    }
-
-    // Check whether to save to flash.
-    arg = serialcommand.next();
-    if (arg != NULL) {
-        save = atoi(arg);
-        arguments++;
-    }
-
-    if (arguments != 5) {
-        LOGE(MODULE_NAME, "%s: Invalid argument count: %d!", command, arguments);
-        cmd_send_ACK(command, false);
+    long cfg_num, btn_num, timing_double_click_ms, timing_long_click_ms, save;
+    if (!cmd_next_int(0, CONFIG_NUM - 1, &cfg_num) || !cmd_next_int(0, BUTTON_NUM - 1, &btn_num) ||
+        !cmd_next_int(0, BUTTON_TIMING_MAX_MS, &timing_double_click_ms) ||
+        !cmd_next_int(0, BUTTON_TIMING_MAX_MS, &timing_long_click_ms) || !cmd_next_int(0, 1, &save)) {
+        cmd_reject_args(command);
         return;
-    } else {
-        if (!cmd_check_config_num(cfg_num)) {
-            cfg_num = 0;
-        }
-        if (!cmd_check_button_num(btn_num)) {
-            btn_num = PRIMARY_BUTTON;
-        }
-        LOGD(MODULE_NAME,
-             "%s: [%lu] -> button %lu double click: %lu ms - long click: %lu ms",
-             command,
-             cfg_num,
-             btn_num,
-             timing_double_click_ms,
-             timing_long_click_ms);
-        settings->configs[cfg_num].button_configs[btn_num].timing_double_click_ms = timing_double_click_ms;
-        settings->configs[cfg_num].button_configs[btn_num].timing_long_click_ms = timing_long_click_ms;
-        settings->configs[cfg_num].in_use = 1;
-
-        if (cfg_num == get_current_config()) {
-            init_button_behaviour();
-        }
-
-        if (save != 0) {
-            settings_commit();
-        }
-        cmd_send_ACK(command, true);
     }
+
+    LOGD(MODULE_NAME,
+         "%s: [%ld] -> button %ld double click: %ld ms - long click: %ld ms",
+         command,
+         cfg_num,
+         btn_num,
+         timing_double_click_ms,
+         timing_long_click_ms);
+    struct button_config* button = &settings->configs[cfg_num].button_configs[btn_num];
+    button->timing_double_click_ms = (uint32_t)timing_double_click_ms;
+    button->timing_long_click_ms = (uint32_t)timing_long_click_ms;
+    settings->configs[cfg_num].in_use = 1;
+
+    if (cfg_num == get_current_config()) {
+        init_button_behaviour();
+    }
+
+    if (save) {
+        settings_commit();
+    }
+    cmd_send_ACK(command, true);
 }
 
 static void cmd_S_CFG_KEYS_set_keycodes(const char* command) {
-    char* arg;
-    int arguments = 0;
+    long cfg_num, btn_num, click_type, modifier, save;
+    long keycodes[6];
 
-    uint32_t cfg_num = 0;
-    uint32_t btn_num = 0;
-    uint32_t click_type = 0;
-    hid_keyboard_report_t keyboard_report;
-    varclr(&keyboard_report);
-
-    int save = 1;
-
-    // Get the config number.
-    arg = serialcommand.next();
-    if (arg != NULL) {
-        cfg_num = atoi(arg);
-        arguments++;
+    bool valid = cmd_next_int(0, CONFIG_NUM - 1, &cfg_num) && cmd_next_int(0, BUTTON_NUM - 1, &btn_num) &&
+                 cmd_next_int(0, CLICK_NUM - 1, &click_type) && cmd_next_int(0, UINT8_MAX, &modifier);
+    for (int key = 0; key < 6 && valid; key++) {
+        valid = cmd_next_int(0, UINT8_MAX, &keycodes[key]);
     }
-
-    // Get the button number.
-    arg = serialcommand.next();
-    if (arg != NULL) {
-        btn_num = atoi(arg);
-        arguments++;
-    }
-
-    // Get the click type.
-    arg = serialcommand.next();
-    if (arg != NULL) {
-        click_type = atoi(arg);
-        arguments++;
-    }
-
-    // Get the keyboad modifier mask.
-    arg = serialcommand.next();
-    if (arg != NULL) {
-        keyboard_report.modifier = atoi(arg);
-        arguments++;
-    }
-
-    // Get the keycodes.
-    for (int key = 0; key < 6; key++) {
-        arg = serialcommand.next();
-        if (arg != NULL) {
-            keyboard_report.keycode[key] = atoi(arg);
-            arguments++;
-        }
-    }
-
-    // Check whether to save to flash.
-    arg = serialcommand.next();
-    if (arg != NULL) {
-        save = atoi(arg);
-        arguments++;
-    }
-
-    if (arguments != (1 + 6 + 4)) {
-        LOGE(MODULE_NAME, "%s: Invalid argument count: %d!", command, arguments);
-        cmd_send_ACK(command, false);
+    valid = valid && cmd_next_int(0, 1, &save);
+    if (!valid) {
+        cmd_reject_args(command);
         return;
-    } else {
-        if (!cmd_check_config_num(cfg_num)) {
-            cfg_num = 0;
-        }
-        if (!cmd_check_button_num(btn_num)) {
-            btn_num = PRIMARY_BUTTON;
-        }
-        if (!cmd_check_click_type(click_type)) {
-            click_type = SINGLE_CLICK;
-        }
-        LOGND(MODULE_NAME, "%s: [%d] -> button %lu, click type: %lu: ", command, cfg_num, btn_num, click_type);
-        for (int key = 0; key < 6; key++) {
-            settings->configs[cfg_num].button_configs[btn_num].keycodes[click_type].keycode[key] =
-                keyboard_report.keycode[key];
-            LOGND("", "0x%02X ", keyboard_report.keycode[key]);
-        }
-        settings->configs[cfg_num].button_configs[btn_num].keycodes[click_type].modifier = keyboard_report.modifier;
-        LOGD("", "- modifier: 0x%02X", keyboard_report.modifier);
-        settings->configs[cfg_num].in_use = 1;
-
-        if (save != 0) {
-            settings_commit();
-        }
-        cmd_send_ACK(command, true);
     }
+
+    hid_keyboard_report_t* report = &settings->configs[cfg_num].button_configs[btn_num].keycodes[click_type];
+    LOGND(MODULE_NAME, "%s: [%ld] -> button %ld, click type: %ld: ", command, cfg_num, btn_num, click_type);
+    for (int key = 0; key < 6; key++) {
+        report->keycode[key] = (uint8_t)keycodes[key];
+        LOGND("", "0x%02X ", report->keycode[key]);
+    }
+    report->modifier = (uint8_t)modifier;
+    LOGD("", "- modifier: 0x%02X", report->modifier);
+    settings->configs[cfg_num].in_use = 1;
+
+    if (save) {
+        settings_commit();
+    }
+    cmd_send_ACK(command, true);
 }
 
 static void cmd_S_CFG_DEL_delete_config(const char* command) {
-    char* arg;
-    int arguments = 0;
-
-    uint32_t cfg_num = 0;
-    int save = 1;
-
-    // Get the config number.
-    arg = serialcommand.next();
-    if (arg != NULL) {
-        cfg_num = atoi(arg);
-        arguments++;
-    }
-
-    // Check whether to save to flash.
-    arg = serialcommand.next();
-    if (arg != NULL) {
-        save = atoi(arg);
-        arguments++;
-    }
-
-    if (arguments != 2) {
-        LOGE(MODULE_NAME, "%s: Invalid argument count: %d!", command, arguments);
-        cmd_send_ACK(command, false);
+    long cfg_num, save;
+    if (!cmd_next_int(0, CONFIG_NUM - 1, &cfg_num) || !cmd_next_int(0, 1, &save)) {
+        cmd_reject_args(command);
         return;
     }
 
-    if (!cmd_check_config_num(cfg_num)) {
-        cfg_num = 0;
-    }
+    LOGD(MODULE_NAME, "%s: [%ld] -> deleting config", command, cfg_num);
+    settings_reset_config((uint8_t)cfg_num);
 
-    LOGD(MODULE_NAME, "%s: [%lu] -> deleting config", command, cfg_num);
-    settings_reset_config(cfg_num);
-
-    if (save != 0) {
+    if (save) {
         settings_commit();
     }
     cmd_send_ACK(command, true);
@@ -886,16 +652,13 @@ static void cmd_G_INFO_get_information(const char* command) {
 }
 
 static void cmd_G_CFGS_get_configurations(const char* command) {
-    char* arg;
-    bool load_settings_from_file = false;
-
-    // Get the load settings from file flag.
-    arg = serialcommand.next();
-    if (arg != NULL) {
-        load_settings_from_file = atoi(arg);
+    long revert;
+    if (!cmd_next_opt_int(0, 1, 0, &revert)) {
+        cmd_reject_args(command);
+        return;
     }
 
-    if (load_settings_from_file) {
+    if (revert) {
         LOGD(MODULE_NAME, "%s: Reverting to saved settings before sending", command);
         settings_revert();
         init_button_behaviour();
@@ -1335,33 +1098,6 @@ static bool cmd_check_snprintf(const char* cmd_name, int idx, size_t remaining_s
 
 static void cmd_empty_buffer(void) {
     memset(cmd.buffer, 0, (size_t)CMD_BUF_LEN);
-}
-
-static bool cmd_check_config_num(uint32_t cfg_num) {
-    bool success = true;
-    if (cfg_num >= CONFIG_NUM) {
-        LOGE(MODULE_NAME, "Invalid config number: %lu", cfg_num);
-        success = false;
-    }
-    return success;
-}
-
-static bool cmd_check_button_num(uint32_t btn_num) {
-    bool success = true;
-    if (btn_num >= BUTTON_NUM) {
-        LOGE(MODULE_NAME, "Invalid button number: %lu", btn_num);
-        success = false;
-    }
-    return success;
-}
-
-static bool cmd_check_click_type(uint32_t click_type) {
-    bool success = true;
-    if (click_type >= CLICK_NUM) {
-        LOGE(MODULE_NAME, "Invalid click type: %lu", click_type);
-        success = false;
-    }
-    return success;
 }
 
 static void cmd_print_buffer(void) {

@@ -51,6 +51,14 @@
 /// [OPT] Default long click time in milliseconds.
 #define BUTTON_LONG_CLICK_MS               2500
 
+/* --------------------------------- LIMITS --------------------------------- */
+/// Longest auto-off time; the millisecond soft timer overflows above it.
+#define TIME_AUTOOFF_MAX_S                 (UINT32_MAX / 1000)
+/// Longest double/long click time accepted from the app in milliseconds.
+#define BUTTON_TIMING_MAX_MS               60000
+/// Most simultaneous BLE connections that can be configured.
+#define BLE_MAX_CONNECTIONS_LIMIT          8
+
 /* ---------------------------------- TYPES --------------------------------- */
 enum click_type {
     SINGLE_CLICK = 0,
