@@ -57,6 +57,8 @@ static int8_t startup_key_button = -1;
 /* ----------------------------- GPIO AND CONFIG ---------------------------- */
 static void init_gpios(void);
 static uint32_t get_config_reading_adc(void);
+static void adc_init(void);
+static void adc_process(void);
 
 /* ---------------------------- POWER AND BATTERY --------------------------- */
 static void power_enable(bool enable);
@@ -122,11 +124,9 @@ void setup() {
     settings = settings_get_config_pointer();
     watchdog_feed();
 
-    // Read the config voltage a few times to ensure the filter is initialized.
+    // Start the battery and config filters at the current readings.
+    adc_init();
     if (settings_use_jumper_config()) {
-        for (int i = 0; i < 10; i++) {
-            get_config_reading_adc();
-        }
         config_cur = levels_config_from_adc(get_config_reading_adc());
     } else {
         config_cur = settings->config_cur;
@@ -136,10 +136,6 @@ void setup() {
     init_button_behaviour();
     startup_key_init();
 
-    // Read the battery voltage a few times to ensure the filter is initialized.
-    for (int i = 0; i < 10; i++) {
-        get_battery_voltage_mv();
-    }
     display_battery_level();
 
     const char* mcu_unique_id = getMcuUniqueID();
@@ -165,7 +161,15 @@ void setup() {
     NRF_WDT->TASKS_START = 1;                  // Start WDT
 }
 
+static void loop_once(void);
+
 void loop() {
+    loop_once();
+    // Blocking lets the FreeRTOS idle task sleep the CPU until the next tick.
+    delay(LOOP_SLEEP_MS);
+}
+
+static void loop_once(void) {
     static uint8_t connections_prev = 0;
 
     // Ignore buttons until all are released (after power-on and prompts).
@@ -196,6 +200,9 @@ void loop() {
 
     /* ----------------------------- STARTUP KEY ---------------------------- */
     startup_key_process();
+
+    /* --------------------------------- ADC -------------------------------- */
+    adc_process();
 
     /* ------------------------------- BLE HID ------------------------------ */
     static soft_timer_t timer_key_release;
@@ -441,11 +448,30 @@ static void startup_key_process(void) {
 }
 
 /* --------------------------------- CONFIG --------------------------------- */
+// Filtered ADC readings, updated by adc_process().
+static float config_adc_filtered;
+static float battery_adc_filtered;
+
+static void adc_init(void) {
+    // It takes ~10 ms for the readings to stabilize after power on.
+    delay(15);
+    config_adc_filtered = (float)analogRead(PIN_CONFIG_R2R);
+    battery_adc_filtered = (float)analogRead(PIN_BATTERY_VOLT);
+}
+
+/// Sample at a fixed rate, so the filters don't depend on the loop rate.
+static void adc_process(void) {
+    static soft_timer_t timer_sample;
+    if (!timer_is_expired(&timer_sample)) {
+        return;
+    }
+    timer_set_relative_ms(&timer_sample, ADC_SAMPLE_INTERVAL_MS);
+    config_adc_filtered += CONFIG_FILTER_COEFFICIENT * ((float)analogRead(PIN_CONFIG_R2R) - config_adc_filtered);
+    battery_adc_filtered += BATTERY_FILTER_COEFFICIENT * ((float)analogRead(PIN_BATTERY_VOLT) - battery_adc_filtered);
+}
+
 static uint32_t get_config_reading_adc(void) {
-    static float config_reading = (float)analogRead(PIN_CONFIG_R2R);
-    config_reading = (CONFIG_FILTER_COEFFICIENT * (float)analogRead(PIN_CONFIG_R2R)) +
-                     (1.0f - CONFIG_FILTER_COEFFICIENT) * config_reading;
-    return (uint32_t)config_reading;
+    return (uint32_t)config_adc_filtered;
 }
 
 uint8_t get_current_config(void) {
@@ -676,19 +702,7 @@ static uint8_t battery_percent(float battery_voltage_mv) {
 }
 
 static float get_battery_voltage_mv(void) {
-    static bool initial_run = true;
-
-    // It takes ~10m for the voltage reading to stabilize after power on.
-    if (initial_run) {
-        initial_run = false;
-        delay(15);
-    }
-
-    // Default adc settings are internal reference with 1/6 gain (GND..3.6V ADC range).
-    static float battery_adc = (float)analogRead(PIN_BATTERY_VOLT);
-    battery_adc = (BATTERY_FILTER_COEFFICIENT * (float)analogRead(PIN_BATTERY_VOLT)) +
-                  (1.0f - BATTERY_FILTER_COEFFICIENT) * battery_adc;
-    return (battery_adc / 4096.0f) * ADC_RANGE_MV * VOLTAGE_DIVIDER_FACTOR;
+    return (battery_adc_filtered / 4096.0f) * ADC_RANGE_MV * VOLTAGE_DIVIDER_FACTOR;
 }
 
 /* ----------------------------- CLICK HANDLERS ----------------------------- */

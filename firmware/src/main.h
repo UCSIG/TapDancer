@@ -15,9 +15,7 @@
 /// Keycodes can be found here:
 /// Adafruit_TinyUSB_Arduino/src/class/hid/hid.h
 ///
-/// ADC low pass filtering:
-///     - ~24kHz loop frequency.
-//      - https://www.desmos.com/calculator/dlhszuyuae?lang=de
+/// ADC low pass filtering: EMA filters sampled every ADC_SAMPLE_INTERVAL_MS.
 ///
 #ifndef H_MAIN
 #define H_MAIN
@@ -67,11 +65,17 @@
 #define ADC_RANGE_MV                               2400.0f
 
 /// [OPT] Filter the battery voltage using an ema filter.
-#define BATTERY_FILTER_COEFFICIENT                 0.001f // 4 Hz
+#define BATTERY_FILTER_COEFFICIENT                 0.22f // ~4 Hz at 100 Hz sampling
 
 /* ----------------------------- CONFIG SETTINGS ---------------------------- */
 /// [OPT] Filter the config voltage using an ema filter.
-#define CONFIG_FILTER_COEFFICIENT                  0.001f // 4 Hz
+#define CONFIG_FILTER_COEFFICIENT                  0.22f // ~4 Hz at 100 Hz sampling
+
+/// [OPT] ADC sampling interval of the battery and config filters in ms.
+#define ADC_SAMPLE_INTERVAL_MS                     10
+
+/// [OPT] Sleep at the end of every loop pass in ms, so the CPU idles between passes.
+#define LOOP_SLEEP_MS                              1
 
 /// [OPT] Duration of stable config measurements until a config is considered valid in ms.
 #define CONFIG_STABLE_MS                           250
