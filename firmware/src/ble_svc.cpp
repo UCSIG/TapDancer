@@ -718,14 +718,6 @@ void ble_print_bond_list(void) {
     dir.close();
 }
 
-void ble_remove_bond(uint8_t addr[BLE_GAP_ADDR_LEN]) {
-    ble_gap_addr_t ble_config;
-    for (int i = 0; i < BLE_GAP_ADDR_LEN; i++) {
-        ble_config.addr[i] = addr[i];
-    }
-    bond_remove_key(BLE_GAP_ROLE_PERIPH, &ble_config);
-}
-
 void ble_get_connection_info(uint16_t conn_handle, char central_name[64], ble_gap_addr_t* central_addr, bool* bonded) {
     BLEConnection* connection = Bluefruit.Connection(conn_handle);
     if (connection == NULL) {

@@ -27,7 +27,6 @@ void ble_disconnect_all(void);
 void ble_clear_bonds(void);
 enum pairing_status ble_get_pairing_state(void);
 void ble_handle_pairing_request(void);
-void ble_remove_bond(uint8_t addr[BLE_GAP_ADDR_LEN]);
 uint8_t ble_get_connected(void);
 bool ble_is_connected(uint16_t conn_hdl);
 
