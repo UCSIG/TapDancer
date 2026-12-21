@@ -69,6 +69,9 @@ jobs:
       - name: Install PlatformIO
         run: pip install --upgrade platformio
 
+      - name: Run unit tests
+        run: pio test -d firmware -e native
+
       - name: Build firmware
         env:
           TAPDANCER_BUILD_COUNT: ${{ github.run_number }}
