@@ -16,7 +16,9 @@ import 'package:tapdancer/widgets/app_bar.dart';
 import 'package:tapdancer/widgets/misellaneous.dart';
 
 /* -------------------------------- SETTINGS -------------------------------- */
-const deviceScanInactiveTimeMs = 3000;
+// A device counts as out of range after this long without a scan result. Phones
+// report the slow advertising (417.5 ms) only every few seconds, so keep this long.
+const deviceScanInactiveTimeMs = 10000;
 
 class DevicesScreen extends ConsumerStatefulWidget {
   const DevicesScreen({super.key});
@@ -95,6 +97,8 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
     void addSection(String title, List<TapDancerDevice> devices) {
       if (_selecting) devices = devices.where((d) => d.saved).toList();
       if (devices.isEmpty) return;
+      // Devices in range first; the sort is stable, so the order is kept otherwise.
+      devices = [...devices.where((d) => d.connected || isActive(d)), ...devices.where((d) => !d.connected && !isActive(d))];
       sections.add(_buildSectionHeader(title, devices.length));
       for (final d in devices) {
         sections.add(Padding(
@@ -386,8 +390,11 @@ class _DevicesScreenState extends ConsumerState<DevicesScreen> {
                             style: deviceInactive ? AppTextStyles.headerMedium.copyWith(color: AppColor.textSecondary) : AppTextStyles.headerMedium,
                           ),
                         ),
-                        SizedBox(width: 8),
-                        SignalBars(rssi: device.rssi),
+                        // The last RSSI of a device out of range is stale.
+                        if (!deviceInactive) ...[
+                          const SizedBox(width: 8),
+                          SignalBars(rssi: device.rssi),
+                        ],
                       ],
                     ),
 

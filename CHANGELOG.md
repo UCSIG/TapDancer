@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The device list shows devices in range first, and no signal bars for devices out of range.
+
+### Fixed
+
+- Devices no longer flip between "out of range" and connectable with the slower advertising.
+
 ## [1.3.0] - 2026-12-21
 
 ### Added
