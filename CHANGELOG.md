@@ -7,16 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-21
+
 ### Added
 
 - While nothing is connected, the battery LEDs fade in and out, and the pedal turns off after 5 minutes (or the configured auto-off time, if shorter).
 - A low battery blinks its LED at power-on.
 - Delete saved devices from the devices screen.
+- Disconnect reasons and pairing failures are logged as readable text.
 
 ### Changed
 
 - Saving, deleting or switching a configuration, and importing configs, write the settings to flash right away, so they survive a power cycle.
 - Binary command protocol between app and firmware, replacing the text format: about a third of the bytes on air, a status code for every request, and sequence numbers. App and firmware must be updated together; the app still reads the version of old firmware to offer the update.
+- Much lower power use: 680 µA instead of 4.5 mA while connected, so a charge lasts about 73 days instead of 11. The CPU now sleeps between loop passes, advertising slows down after 15 s, and the pedal skips idle connection events.
 
 ## [1.2.5] - 2026-12-13
 
