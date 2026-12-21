@@ -52,12 +52,12 @@ void ble_release_key_all(void);
 // BLE BAS Battery.
 void ble_notify_battery(uint8_t battery_level);
 
-// BLE UART. Commands from several centrals are handled one line at a time;
-// replies go to the sender of the line being processed.
+// BLE UART. Commands from several centrals are handled one frame at a time;
+// replies go to the sender of the frame being processed.
 
-/// Feed every complete received line (incl. its '\n') to @p digest. While a
-/// line is digested, @ref ble_uart_reply_conn returns its sender.
-void ble_uart_process(void (*digest)(char));
+/// Pass every complete received frame to @p handle. While a frame is
+/// handled, @ref ble_uart_reply_conn returns its sender.
+void ble_uart_process(void (*handle)(const uint8_t* frame, size_t len));
 
 /// Sender of the command being processed, or BLE_CONN_HANDLE_INVALID when
 /// none is (e.g. pushed events or USB serial commands).

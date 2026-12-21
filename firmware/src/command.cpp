@@ -1,26 +1,8 @@
 /// @file command.cpp
 ///
-/// GETTERS:
-///   - Start: $G#CFGS$ - when requesting information the device responds with the request command enclosed in $.
-///   - End: \n
-///
-///   Format:
-///     ~KEY[-cfg][-sub_cfg][-sub_cfg]<value/array>*
-///
-///   Explanation:
-///     - ~: the start of the key:value combination
-///     - KEY: the actual key name
-///     - value/array: the value of the key, if it is an array it is separated by ,
-///     - cfg: (optional) the config index
-///     - sub_cfg: (optional) the sub config index
-///     - *: the end of the key:value combination
-///
-///   Example:
-///     ~AOS-1<600>*
-///     - AOS (auto off (s)) is set to 600 seconds
-///
-///     ~K-2-0-0<79,0,0,0,0,0>*
-///     - The keycode array for single click of config 2 of the primary button is set to 79,0,0,0,0,0
+/// Binary command interface over BLE UART (and USB serial for debugging).
+/// The frame format is defined in proto.h; payloads are documented per opcode
+/// in PROTOCOL.md. Every request gets one response with a status byte.
 ///
 /// @author UCSIG
 /// @date September 19, 2024
@@ -30,9 +12,7 @@
 #include "debug.h"
 #include "ble_svc.h"
 #include "settings.h"
-#include "debug.h"
-#include <SerialCommand.h>
-#include "parse.h"
+#include "proto.h"
 #include <Adafruit_LittleFS.h>
 #include <InternalFileSystem.h>
 using namespace Adafruit_LittleFS_Namespace;
@@ -42,25 +22,33 @@ using namespace Adafruit_LittleFS_Namespace;
 /* ---------------------------------- TYPES --------------------------------- */
 /// Deferred operations, as bit flags so several can be pending at once.
 /// Handlers only request them; the main loop runs them while no button is
-/// held, so a slow flash write never delays a key press.
+/// held, so a slow flash write never delays a key press. Operations that end
+/// in a reset or power off run after their response has been sent.
 enum cmd_task_flags {
-    CMD_TASK_FLUSH = 1 << 0,       ///< Write the saved settings to flash.
-    CMD_TASK_RESTART_ADV = 1 << 1, ///< Restart advertising with @ref g_adv_timeout_s.
+    CMD_TASK_FLUSH = 1 << 0,         ///< Write the saved settings to flash.
+    CMD_TASK_RESTART_ADV = 1 << 1,   ///< Restart advertising with @ref g_adv_timeout_s.
+    CMD_TASK_RESET = 1 << 2,         ///< Write the saved settings to flash and reset.
+    CMD_TASK_FACTORY_RESET = 1 << 3, ///< Wipe settings and bonds and reset.
+    CMD_TASK_POWER_OFF = 1 << 4,     ///< Turn the device off.
 };
+
+/// Handles the payload of one request; may append response data to @p w.
+/// @return a @ref proto_status; on failure the appended data is discarded.
+typedef uint8_t (*cmd_handler_t)(struct proto_reader* r, struct proto_writer* w);
 
 /* --------------------------------- GLOBALS -------------------------------- */
 // Settings object.
 static struct settings* settings;
 
-// Serial command object.
-static SerialCommand serialcommand;
+// One config entry of GET_CFGS / PUSH_CFGS (see PROTOCOL.md).
+#define CMD_CFG_ENTRY_LEN                                                                                              \
+    (1 + 1 + 4 + 1 + (MAX_CONFIG_NAME_LEN - 1) + BUTTON_NUM * (2 + 2 + CLICK_NUM * PROTO_KEY_REPORT_LEN))
+// The largest frame: GET_CFGS response with every config in use.
+#define CMD_TX_BUF_LEN (PROTO_HEADER_LEN + 1 + 5 + CONFIG_NUM * CMD_CFG_ENTRY_LEN)
+static uint8_t g_tx_buf[CMD_TX_BUF_LEN];
 
-// Ble command buffer.
-#define CMD_BUF_LEN (6000)
-struct command {
-    char buffer[CMD_BUF_LEN];
-};
-static struct command cmd;
+// USB serial frames.
+static struct proto_rx g_serial_rx;
 
 // Pending deferred operations (@ref cmd_task_flags). Commands are parsed in
 // the main loop, so no locking is needed.
@@ -90,182 +78,460 @@ static struct cmd_cons_sync g_cons_sync = {.seen_count = 0, .pending = false, .d
 static uint16_t g_send_skip_conn = BLE_CONN_HANDLE_INVALID;
 
 /* -------------------------------- FUNCTIONS ------------------------------- */
-/// Request a deferred operation; pending ones are kept.
 static void cmd_request_task(enum cmd_task_flags task);
-
-/// Schedule pushing the configurations to the other connected apps.
 static void cmd_request_sync(void);
 
-/* --------------------------------- SETTERS -------------------------------- */
-/// Blink the device (no arguments).
-/// S#BLINK
-static void cmd_S_BLINK_blink_device(const char* command);
+/// Append the settings block of GET_CFGS / PUSH_CFGS.
+static void cmd_put_configurations(struct proto_writer* w);
 
-/// Refresh the auto-off timer (no arguments).
-/// S#A_OFF
-static void cmd_S_A_OFF_refresh_auto_off(const char* command);
+/// Append the connection list of GET_CONS / PUSH_CONS; ME marks @p self.
+static void cmd_put_connections(struct proto_writer* w, uint16_t self);
 
-/// Delete all BLE bondings (no arguments).
-/// S#DBOND
-static void cmd_S_DBOND_delete_bond(const char* command);
+/// Send a push frame with a short @p payload to all apps.
+static void cmd_push(uint8_t op, const uint8_t* payload, size_t len);
 
-/// Turn off the device (no arguments).
-/// S#T_OFF
-static void cmd_S_T_OFF_turn_off(const char* command);
-
-/// Save the settings (RAM); with to_flash also write them to flash.
-/// S#S_FLE [to_flash:bool 0|1]
-static void cmd_S_S_FLE_save_settings(const char* command);
-
-/// Revert to the saved settings (no arguments).
-/// S#L_FLE
-static void cmd_S_L_FLE_load_settings(const char* command);
-
-/// Reset the device (1 argument).
-/// S#N_RST <save_to_flash:bool 0|1>
-static void cmd_S_N_RST_reset_device(const char* command);
-
-/// Factory reset the device (no arguments).
-/// S#F_RST
-static void cmd_S_F_RST_factory_reset(const char* command);
-
-/// Start advertising with timeout (1 argument).
-/// S#ADV <timeout_s:int>
-static void cmd_S_ADV_start_advertising(const char* command);
-
-/* ---------------------------- SETTERS - CONFIG ---------------------------- */
-
-/// Set the current config index. (2 arguments)
-/// S#CFG_IDX <cfg_num:int 0-15> <save_to_flash:bool 0|1>
-static void cmd_S_CFG_set_config_index(const char* command);
-
-/// Set the maximum number of BLE connections. (2 arguments)
-/// S#CFG_BLE_CONS <ble_cons_num:int 1-8> <save_to_flash:bool 0|1>
-static void cmd_S_CFG_BLE_CONS_set_max_ble_connections(const char* command);
-
-/// Set the BLE TX power. (2 arguments)
-/// Supported dBm levels (nRF52840): -40,-20,-16,-12,-8,-4,0,2,3,4,5,6,7,8.
-/// S#CFG_BLE_TX <tx_power_dbm:int> <save_to_flash:bool 0|1>
-static void cmd_S_CFG_BLE_TX_set_tx_power(const char* command);
-
-/// Set the auto-off time for a configuration. (3 arguments)
-/// S#CFG_A_OFF <cfg_num:int 0-15> <time_s:int (0 to disable)> <save_to_flash:bool 0|1>
-static void cmd_S_CFG_A_OFF_set_auto_off(const char* command);
-
-/// Set the name for a configuration. (3 arguments)
-/// Use character 0x1A substitute for space.
-/// S#CFG_NAME <cfg_num:int 0-15> <cfg_name:str> <save_to_flash:bool 0|1>
-static void cmd_S_CFG_NAME_set_cfg_name(const char* command);
-
-/// Set button click timings for a configuration. (5 arguments)
-/// S#CFG_BTN_TIME <cfg_num:int 0-15> <btn_num:int 0-2> <doubleclick_ms:int> <longclick_ms:int> <save_to_flash:bool 0|1>
-static void cmd_S_CFG_BTN_TIME_set_button_click_time(const char* command);
-
-/// Set keycodes for a button/click type in a configuration. (11 arguments)
-/// S#CFG_KEYS <cfg_num:int 0-15> <btn_num:int 0-2> <click_type:int 0-3> <modifier:int> <code1:int> ... <code6:int> <save_to_flash:bool 0|1>
-static void cmd_S_CFG_KEYS_set_keycodes(const char* command);
-
-/// Delete a configuration, resetting it to defaults and marking it unused. (2 arguments)
-/// S#CFG_DEL <cfg_num:int 0-15> <save_to_flash:bool 0|1>
-static void cmd_S_CFG_DEL_delete_config(const char* command);
-
-/* --------------------------------- GETTERS -------------------------------- */
-/// Get device information (no arguments).
-/// G#INFO
-static void cmd_G_INFO_get_information(const char* command);
-
-/// Get all configurations (1 argument).
-/// G#CFGS <revert_to_saved:bool 0|1>
-static void cmd_G_CFGS_get_configurations(const char* command);
-
-/// Send all configurations as a reply to / push of @p command.
-static void cmd_send_configurations(const char* command);
-
-/// Get all BLE bondings (no arguments).
-/// G#BNDS
-static void cmd_G_BNDS_get_bondings(const char* command);
-
-/// Get current BLE connections (no arguments).
-/// G#CONS
-static void cmd_G_CONS(const char* command);
-
-/// Default handler for unknown commands.
-static void cmd_default(const char* command);
-
-/* ----------------------------------- ACK ---------------------------------- */
-/// Send ACK/NCK response for a command.
-static void cmd_send_ACK(const char* cmd, bool ack);
-
-/* ---------------------------- HELPER FUNCTIONS ---------------------------- */
-/// Send buffer in BLE MTU-sized chunks: to the sender of the command being
-/// processed, or to all subscribed apps for pushed messages.
+/// Send a finished frame: to the sender of the request being processed, or
+/// to all subscribed apps for pushes.
 static void cmd_send_chunked(const uint8_t* buf, size_t len);
 
-/// Send buffer in MTU-sized chunks to one connection.
+/// Send a frame in MTU-sized chunks to one connection.
 static void cmd_send_chunked_to(uint16_t conn_hdl, const uint8_t* buf, size_t len);
 
-/// Check snprintf result for buffer overflow.
-static bool cmd_check_snprintf(const char* cmd_name, int idx, size_t remaining_space);
+/// Log a frame: op name and size, plus a hex dump at trace level.
+static void cmd_log_frame(const char* dir, const uint8_t* frame, size_t len);
 
-/// Read the next argument as an integer in [min, max].
-/// @return false if it is missing or invalid.
-static bool cmd_next_int(long min, long max, long* out);
-
-/// Like @ref cmd_next_int, but a missing argument yields @p fallback.
-static bool cmd_next_opt_int(long min, long max, long fallback, long* out);
-
-/// NACK a command with missing or invalid arguments.
-static void cmd_reject_args(const char* command);
-
-/// Empty the command buffer.
-static void cmd_empty_buffer(void);
-
-/// Print the command buffer.
-static void cmd_print_buffer(void);
-
-void cmd_init(struct settings* settings_in) {
-    // Max command length set by @ref SERIALCOMMAND_MAXCOMMANDLENGTH.
-
-    settings = settings_in;
-
-    /* ------------------------------- SETTERS ------------------------------ */
-    serialcommand.addCommand("S#BLINK", cmd_S_BLINK_blink_device);
-    serialcommand.addCommand("S#A_OFF", cmd_S_A_OFF_refresh_auto_off);
-    serialcommand.addCommand("S#DBOND", cmd_S_DBOND_delete_bond);
-    serialcommand.addCommand("S#T_OFF", cmd_S_T_OFF_turn_off);
-    serialcommand.addCommand("S#S_FLE", cmd_S_S_FLE_save_settings);
-    serialcommand.addCommand("S#L_FLE", cmd_S_L_FLE_load_settings);
-    serialcommand.addCommand("S#N_RST", cmd_S_N_RST_reset_device);
-    serialcommand.addCommand("S#F_RST", cmd_S_F_RST_factory_reset);
-    serialcommand.addCommand("S#ADV", cmd_S_ADV_start_advertising);
-
-    // Configs.
-    serialcommand.addCommand("S#CFG_IDX", cmd_S_CFG_set_config_index);
-    serialcommand.addCommand("S#CFG_BLE_CONS", cmd_S_CFG_BLE_CONS_set_max_ble_connections);
-    serialcommand.addCommand("S#CFG_BLE_TX", cmd_S_CFG_BLE_TX_set_tx_power);
-    serialcommand.addCommand("S#CFG_A_OFF", cmd_S_CFG_A_OFF_set_auto_off);
-    serialcommand.addCommand("S#CFG_NAME", cmd_S_CFG_NAME_set_cfg_name);
-    serialcommand.addCommand("S#CFG_BTN_TIME", cmd_S_CFG_BTN_TIME_set_button_click_time);
-    serialcommand.addCommand("S#CFG_KEYS", cmd_S_CFG_KEYS_set_keycodes);
-    serialcommand.addCommand("S#CFG_DEL", cmd_S_CFG_DEL_delete_config);
-
-    /* ------------------------------- GETTERS ------------------------------ */
-    serialcommand.addCommand("G#INFO", cmd_G_INFO_get_information);
-    serialcommand.addCommand("G#CFGS", cmd_G_CFGS_get_configurations);
-    serialcommand.addCommand("G#BNDS", cmd_G_BNDS_get_bondings);
-    serialcommand.addCommand("G#CONS", cmd_G_CONS);
-
-    /// Additional commands which can get send without request:
-    /// P#KEYC  - Send keyclick event - cmd_send_keyclick
-    ///     $P#KEYC$~KEY-{button:int 0-2}<{click:int 0-2}>*
-    /// P#KEYP  - Send keypress event - cmd_send_keypress
-    ///     $P#KEYP$~KEY-{button:int 0-2}<{pressed:bool}>*
-    /// P#CONFS - Send current configuration index - cmd_send_config
-    ///     $P#CONFS$~CFG_CUR<{config:int 0-15}>*
-    serialcommand.setDefaultHandler(cmd_default);
+/* ---------------------------- HANDLER HELPERS ----------------------------- */
+/// @return true if @p flags sets no bits outside @p allowed.
+static bool cmd_flags_valid(uint8_t flags, uint8_t allowed) {
+    return (flags & (uint8_t)~allowed) == 0;
 }
 
-/* --------------------------- DEFERRED FLASH TASK -------------------------- */
+/// Finish a setter: store the change as the saved state if requested.
+static uint8_t cmd_setter_done(uint8_t flags) {
+    if (flags & PROTO_FLAG_COMMIT) {
+        settings_commit();
+    }
+    return PROTO_OK;
+}
+
+/* --------------------------------- DEVICE --------------------------------- */
+static uint8_t cmd_blink(struct proto_reader* r, struct proto_writer* w) {
+    (void)w;
+    if (!proto_reader_done(r)) {
+        return PROTO_ERR_LEN;
+    }
+    display_device_blink();
+    return PROTO_OK;
+}
+
+static uint8_t cmd_auto_off_refresh(struct proto_reader* r, struct proto_writer* w) {
+    (void)w;
+    if (!proto_reader_done(r)) {
+        return PROTO_ERR_LEN;
+    }
+    refresh_autooff_timer();
+    return PROTO_OK;
+}
+
+static uint8_t cmd_delete_bonds(struct proto_reader* r, struct proto_writer* w) {
+    (void)w;
+    if (!proto_reader_done(r)) {
+        return PROTO_ERR_LEN;
+    }
+    LOGD(MODULE_NAME, "Deleting bonding information");
+    ble_clear_bonds();
+    return PROTO_OK;
+}
+
+static uint8_t cmd_turn_off(struct proto_reader* r, struct proto_writer* w) {
+    (void)w;
+    if (!proto_reader_done(r)) {
+        return PROTO_ERR_LEN;
+    }
+    cmd_request_task(CMD_TASK_POWER_OFF);
+    return PROTO_OK;
+}
+
+static uint8_t cmd_save(struct proto_reader* r, struct proto_writer* w) {
+    (void)w;
+    uint8_t flags = proto_get_u8(r);
+    if (!proto_reader_done(r)) {
+        return PROTO_ERR_LEN;
+    }
+    if (!cmd_flags_valid(flags, PROTO_FLAG_FLASH)) {
+        return PROTO_ERR_RANGE;
+    }
+    settings_commit();
+    if (flags & PROTO_FLAG_FLASH) {
+        cmd_request_task(CMD_TASK_FLUSH);
+    }
+    return PROTO_OK;
+}
+
+static uint8_t cmd_load(struct proto_reader* r, struct proto_writer* w) {
+    (void)w;
+    if (!proto_reader_done(r)) {
+        return PROTO_ERR_LEN;
+    }
+    settings_revert();
+    // Saved settings may use other click timings.
+    init_button_behaviour();
+    return PROTO_OK;
+}
+
+static uint8_t cmd_reset(struct proto_reader* r, struct proto_writer* w) {
+    (void)w;
+    uint8_t flags = proto_get_u8(r);
+    if (!proto_reader_done(r)) {
+        return PROTO_ERR_LEN;
+    }
+    if (!cmd_flags_valid(flags, PROTO_FLAG_COMMIT)) {
+        return PROTO_ERR_RANGE;
+    }
+    cmd_setter_done(flags);
+    cmd_request_task(CMD_TASK_RESET);
+    return PROTO_OK;
+}
+
+static uint8_t cmd_factory_reset(struct proto_reader* r, struct proto_writer* w) {
+    (void)w;
+    if (!proto_reader_done(r)) {
+        return PROTO_ERR_LEN;
+    }
+    cmd_request_task(CMD_TASK_FACTORY_RESET);
+    return PROTO_OK;
+}
+
+static uint8_t cmd_start_adv(struct proto_reader* r, struct proto_writer* w) {
+    (void)w;
+    uint16_t timeout_s = proto_get_u16(r);
+    if (!proto_reader_done(r)) {
+        return PROTO_ERR_LEN;
+    }
+    g_adv_timeout_s = timeout_s;
+    cmd_request_task(CMD_TASK_RESTART_ADV);
+    return PROTO_OK;
+}
+
+/* -------------------------------- SETTINGS -------------------------------- */
+static uint8_t cmd_set_cfg_idx(struct proto_reader* r, struct proto_writer* w) {
+    (void)w;
+    uint8_t cfg = proto_get_u8(r);
+    uint8_t flags = proto_get_u8(r);
+    if (!proto_reader_done(r)) {
+        return PROTO_ERR_LEN;
+    }
+    if (cfg >= CONFIG_NUM || !cmd_flags_valid(flags, PROTO_FLAG_COMMIT)) {
+        return PROTO_ERR_RANGE;
+    }
+
+    settings->config_cur = cfg;
+    set_current_config(cfg);
+    // The new config may switch between direct and click mode.
+    init_button_behaviour();
+    return cmd_setter_done(flags);
+}
+
+static uint8_t cmd_set_max_cons(struct proto_reader* r, struct proto_writer* w) {
+    (void)w;
+    uint8_t max_connections = proto_get_u8(r);
+    uint8_t flags = proto_get_u8(r);
+    if (!proto_reader_done(r)) {
+        return PROTO_ERR_LEN;
+    }
+    if (max_connections < 1 || max_connections > BLE_MAX_CONNECTIONS_LIMIT ||
+        !cmd_flags_valid(flags, PROTO_FLAG_COMMIT)) {
+        return PROTO_ERR_RANGE;
+    }
+
+    settings->ble_config.max_connections = max_connections;
+    return cmd_setter_done(flags);
+}
+
+static uint8_t cmd_set_tx_power(struct proto_reader* r, struct proto_writer* w) {
+    (void)w;
+    int8_t tx_power = proto_get_i8(r);
+    uint8_t flags = proto_get_u8(r);
+    if (!proto_reader_done(r)) {
+        return PROTO_ERR_LEN;
+    }
+    // Rejects unsupported dBm levels, leaving radio and settings unchanged.
+    if (!cmd_flags_valid(flags, PROTO_FLAG_COMMIT) || !ble_set_tx_power(tx_power)) {
+        return PROTO_ERR_RANGE;
+    }
+
+    settings->ble_config.tx_power = tx_power;
+    return cmd_setter_done(flags);
+}
+
+static uint8_t cmd_set_auto_off(struct proto_reader* r, struct proto_writer* w) {
+    (void)w;
+    uint8_t cfg = proto_get_u8(r);
+    uint32_t time_autooff_s = proto_get_u32(r);
+    uint8_t flags = proto_get_u8(r);
+    if (!proto_reader_done(r)) {
+        return PROTO_ERR_LEN;
+    }
+    if (cfg >= CONFIG_NUM || time_autooff_s > TIME_AUTOOFF_MAX_S || !cmd_flags_valid(flags, PROTO_FLAG_COMMIT)) {
+        return PROTO_ERR_RANGE;
+    }
+
+    settings->configs[cfg].time_autooff_s = time_autooff_s;
+    settings->configs[cfg].in_use = 1;
+    return cmd_setter_done(flags);
+}
+
+static uint8_t cmd_set_name(struct proto_reader* r, struct proto_writer* w) {
+    (void)w;
+    char name[MAX_CONFIG_NAME_LEN];
+    uint8_t cfg = proto_get_u8(r);
+    proto_get_str(r, name, sizeof(name));
+    uint8_t flags = proto_get_u8(r);
+    if (!proto_reader_done(r)) {
+        return PROTO_ERR_LEN;
+    }
+    if (cfg >= CONFIG_NUM || !cmd_flags_valid(flags, PROTO_FLAG_COMMIT)) {
+        return PROTO_ERR_RANGE;
+    }
+
+    strncpy(settings->configs[cfg].config_name, name, MAX_CONFIG_NAME_LEN);
+    settings->configs[cfg].in_use = 1;
+    return cmd_setter_done(flags);
+}
+
+static uint8_t cmd_set_btn_time(struct proto_reader* r, struct proto_writer* w) {
+    (void)w;
+    uint8_t cfg = proto_get_u8(r);
+    uint8_t btn = proto_get_u8(r);
+    uint16_t double_click_ms = proto_get_u16(r);
+    uint16_t long_click_ms = proto_get_u16(r);
+    uint8_t flags = proto_get_u8(r);
+    if (!proto_reader_done(r)) {
+        return PROTO_ERR_LEN;
+    }
+    if (cfg >= CONFIG_NUM || btn >= BUTTON_NUM || double_click_ms > BUTTON_TIMING_MAX_MS ||
+        long_click_ms > BUTTON_TIMING_MAX_MS || !cmd_flags_valid(flags, PROTO_FLAG_COMMIT)) {
+        return PROTO_ERR_RANGE;
+    }
+
+    struct button_config* button = &settings->configs[cfg].button_configs[btn];
+    button->timing_double_click_ms = double_click_ms;
+    button->timing_long_click_ms = long_click_ms;
+    settings->configs[cfg].in_use = 1;
+    if (cfg == get_current_config()) {
+        init_button_behaviour();
+    }
+    return cmd_setter_done(flags);
+}
+
+static uint8_t cmd_set_keys(struct proto_reader* r, struct proto_writer* w) {
+    (void)w;
+    uint8_t report[PROTO_KEY_REPORT_LEN];
+    uint8_t cfg = proto_get_u8(r);
+    uint8_t btn = proto_get_u8(r);
+    uint8_t click = proto_get_u8(r);
+    proto_get_bytes(r, report, sizeof(report));
+    uint8_t flags = proto_get_u8(r);
+    if (!proto_reader_done(r)) {
+        return PROTO_ERR_LEN;
+    }
+    if (cfg >= CONFIG_NUM || btn >= BUTTON_NUM || click >= CLICK_NUM || !cmd_flags_valid(flags, PROTO_FLAG_COMMIT)) {
+        return PROTO_ERR_RANGE;
+    }
+
+    hid_keyboard_report_t* keys = &settings->configs[cfg].button_configs[btn].keycodes[click];
+    keys->modifier = report[0];
+    memcpy(keys->keycode, &report[1], sizeof(keys->keycode));
+    settings->configs[cfg].in_use = 1;
+    return cmd_setter_done(flags);
+}
+
+static uint8_t cmd_delete_cfg(struct proto_reader* r, struct proto_writer* w) {
+    (void)w;
+    uint8_t cfg = proto_get_u8(r);
+    uint8_t flags = proto_get_u8(r);
+    if (!proto_reader_done(r)) {
+        return PROTO_ERR_LEN;
+    }
+    if (cfg >= CONFIG_NUM || !cmd_flags_valid(flags, PROTO_FLAG_COMMIT)) {
+        return PROTO_ERR_RANGE;
+    }
+
+    settings_reset_config(cfg);
+    return cmd_setter_done(flags);
+}
+
+/* --------------------------------- GETTERS -------------------------------- */
+static uint8_t cmd_get_info(struct proto_reader* r, struct proto_writer* w) {
+    if (!proto_reader_done(r)) {
+        return PROTO_ERR_LEN;
+    }
+    proto_put_u8(w, PROTO_VERSION);
+    proto_put_str(w, getMcuUniqueID(), UINT8_MAX);
+    proto_put_str(w, getBootloaderVersion(), UINT8_MAX);
+    proto_put_str(w, SOFTWARE_VERSION, UINT8_MAX);
+    proto_put_str(w, HARDWARE_REVISION, UINT8_MAX);
+    return PROTO_OK;
+}
+
+static uint8_t cmd_get_cfgs(struct proto_reader* r, struct proto_writer* w) {
+    uint8_t flags = proto_get_u8(r);
+    if (!proto_reader_done(r)) {
+        return PROTO_ERR_LEN;
+    }
+    if (!cmd_flags_valid(flags, PROTO_FLAG_REVERT)) {
+        return PROTO_ERR_RANGE;
+    }
+
+    if (flags & PROTO_FLAG_REVERT) {
+        settings_revert();
+        init_button_behaviour();
+    }
+    cmd_put_configurations(w);
+    return PROTO_OK;
+}
+
+static uint8_t cmd_get_bonds(struct proto_reader* r, struct proto_writer* w) {
+    if (!proto_reader_done(r)) {
+        return PROTO_ERR_LEN;
+    }
+
+    size_t count_pos = w->len;
+    uint8_t count = 0;
+    proto_put_u8(w, 0);
+
+    File dir(BOND_DIR_PRPH, FILE_O_READ, InternalFS);
+    File file(InternalFS);
+    while ((file = dir.openNextFile(FILE_O_READ))) {
+        if (!file.isDirectory() && ble_bdata_skip_field(&file)) {
+            int len = file.read();
+            if (len > 0 && count < UINT8_MAX) {
+                char devname[64] = {0};
+                if (len > (int)sizeof(devname) - 1) {
+                    len = sizeof(devname) - 1;
+                }
+                file.read(devname, len);
+                proto_put_str(w, devname, sizeof(devname));
+                proto_put_str(w, file.name(), UINT8_MAX);
+                count++;
+            }
+        }
+        file.close();
+    }
+    file.close();
+    dir.close();
+
+    if (!w->overflow) {
+        w->buf[count_pos] = count;
+    }
+    return PROTO_OK;
+}
+
+static uint8_t cmd_get_cons(struct proto_reader* r, struct proto_writer* w) {
+    if (!proto_reader_done(r)) {
+        return PROTO_ERR_LEN;
+    }
+    cmd_put_connections(w, ble_uart_reply_conn());
+    return PROTO_OK;
+}
+
+/* -------------------------------- DISPATCH -------------------------------- */
+static const struct {
+    uint8_t op;
+    cmd_handler_t handler;
+} g_handlers[] = {
+    {PROTO_OP_BLINK, cmd_blink},
+    {PROTO_OP_AUTO_OFF_REFRESH, cmd_auto_off_refresh},
+    {PROTO_OP_DELETE_BONDS, cmd_delete_bonds},
+    {PROTO_OP_TURN_OFF, cmd_turn_off},
+    {PROTO_OP_SAVE, cmd_save},
+    {PROTO_OP_LOAD, cmd_load},
+    {PROTO_OP_RESET, cmd_reset},
+    {PROTO_OP_FACTORY_RESET, cmd_factory_reset},
+    {PROTO_OP_START_ADV, cmd_start_adv},
+    {PROTO_OP_SET_CFG_IDX, cmd_set_cfg_idx},
+    {PROTO_OP_SET_MAX_CONS, cmd_set_max_cons},
+    {PROTO_OP_SET_TX_POWER, cmd_set_tx_power},
+    {PROTO_OP_SET_AUTO_OFF, cmd_set_auto_off},
+    {PROTO_OP_SET_NAME, cmd_set_name},
+    {PROTO_OP_SET_BTN_TIME, cmd_set_btn_time},
+    {PROTO_OP_SET_KEYS, cmd_set_keys},
+    {PROTO_OP_DELETE_CFG, cmd_delete_cfg},
+    {PROTO_OP_GET_INFO, cmd_get_info},
+    {PROTO_OP_GET_CFGS, cmd_get_cfgs},
+    {PROTO_OP_GET_BONDS, cmd_get_bonds},
+    {PROTO_OP_GET_CONS, cmd_get_cons},
+};
+
+static cmd_handler_t cmd_find_handler(uint8_t op) {
+    for (size_t i = 0; i < sizeof(g_handlers) / sizeof(g_handlers[0]); i++) {
+        if (g_handlers[i].op == op) {
+            return g_handlers[i].handler;
+        }
+    }
+    return NULL;
+}
+
+void cmd_init(struct settings* settings_in) {
+    settings = settings_in;
+    proto_rx_reset(&g_serial_rx);
+}
+
+void cmd_handle_frame(const uint8_t* frame, size_t len) {
+    struct proto_header header;
+    if (!proto_parse_header(frame, len, &header) || header.len != len - PROTO_HEADER_LEN) {
+        LOGW(MODULE_NAME, "Malformed frame of %u B dropped", (unsigned)len);
+        return;
+    }
+    cmd_log_frame("<-", frame, len);
+
+    struct proto_reader r;
+    proto_reader_init(&r, frame + PROTO_HEADER_LEN, header.len);
+
+    struct proto_writer w;
+    proto_begin(&w, g_tx_buf, sizeof(g_tx_buf), header.op | PROTO_RESPONSE, header.seq);
+    proto_put_u8(&w, PROTO_OK);
+    const size_t status_pos = w.len - 1;
+
+    // Responses and pushes are never requests.
+    cmd_handler_t handler = (header.op & 0xC0) ? NULL : cmd_find_handler(header.op);
+    uint8_t status = handler ? handler(&r, &w) : PROTO_ERR_UNKNOWN_OP;
+    if (status == PROTO_OK && w.overflow) {
+        LOGE(MODULE_NAME, "%s: response too long", proto_op_name(header.op));
+        status = PROTO_ERR_FAILED;
+    }
+    if (status != PROTO_OK) {
+        // Drop any partial response data.
+        w.len = status_pos + 1;
+        w.overflow = false;
+        LOGW(MODULE_NAME, "%s (0x%02X) failed: status %u", proto_op_name(header.op), header.op, status);
+    }
+    g_tx_buf[status_pos] = status;
+
+    size_t frame_len = proto_finish(&w);
+    cmd_send_chunked(g_tx_buf, frame_len);
+    cmd_log_frame("->", g_tx_buf, frame_len);
+
+    // A config change: let the other connected apps know (see cmd_process_sync).
+    if (status == PROTO_OK && PROTO_OP_IS_SETTING(header.op)) {
+        cmd_request_sync();
+    }
+}
+
+void cmd_digest(uint8_t byte) {
+    switch (proto_rx_push(&g_serial_rx, byte, millis())) {
+        case PROTO_RX_FRAME:
+            cmd_handle_frame(g_serial_rx.buf, g_serial_rx.len);
+            break;
+        case PROTO_RX_OVERSIZE:
+            LOGW(MODULE_NAME, "Serial frame too long, dropped");
+            break;
+        default:
+            break;
+    }
+}
+
+/* --------------------------- DEFERRED OPERATIONS -------------------------- */
 static void cmd_request_task(enum cmd_task_flags task) {
     g_pending_tasks |= task;
 }
@@ -284,22 +550,26 @@ bool cmd_process_task(void) {
     if (tasks & CMD_TASK_RESTART_ADV) {
         ble_restart_advertising(g_adv_timeout_s);
     }
-    return tasks != 0;
-}
-
-/* ----------------------------------- ACK ---------------------------------- */
-static void cmd_send_ACK(const char* cmd, bool ack) {
-    // Add some space for an additional value.
-    const size_t buf_len = 64;
-    char cmd_ack[buf_len] = {0};
-
-    snprintf(cmd_ack, buf_len, "$%s$~%s<%u>*\n", cmd, "ACK", ack);
-    cmd_send_chunked((uint8_t*)cmd_ack, strlen(cmd_ack));
-
-    // A config change: let the other connected apps know (see cmd_process_sync).
-    if (ack && strncmp(cmd, "S#CFG", 5) == 0) {
-        cmd_request_sync();
+    if (tasks & CMD_TASK_FACTORY_RESET) {
+        LOGD(MODULE_NAME, "Factory-resetting device");
+        // Let the response go out first.
+        delay(200);
+        settings_factory_reset();
+        delay(20);
+        NVIC_SystemReset();
     }
+    if (tasks & CMD_TASK_RESET) {
+        LOGD(MODULE_NAME, "Resetting device");
+        settings_flush();
+        delay(200);
+        NVIC_SystemReset();
+    }
+    if (tasks & CMD_TASK_POWER_OFF) {
+        LOGD(MODULE_NAME, "Turning off");
+        delay(200);
+        power_off();
+    }
+    return tasks != 0;
 }
 
 /* ---------------------------- MULTI-APP SYNC ----------------------------- */
@@ -322,9 +592,16 @@ void cmd_process_sync(void) {
         g_sync.pending = false;
 
         // The sender already knows its own changes.
-        g_send_skip_conn = g_sync.skip_conn;
-        cmd_send_configurations("G#CFGS");
-        g_send_skip_conn = BLE_CONN_HANDLE_INVALID;
+        struct proto_writer w;
+        proto_begin(&w, g_tx_buf, sizeof(g_tx_buf), PROTO_OP_PUSH_CFGS, 0);
+        cmd_put_configurations(&w);
+        size_t len = proto_finish(&w);
+        if (len > 0) {
+            g_send_skip_conn = g_sync.skip_conn;
+            cmd_send_chunked(g_tx_buf, len);
+            g_send_skip_conn = BLE_CONN_HANDLE_INVALID;
+            cmd_log_frame("->", g_tx_buf, len);
+        }
     }
 
     // Connection list changes.
@@ -336,529 +613,72 @@ void cmd_process_sync(void) {
     }
     if (g_cons_sync.pending && (int32_t)(now - g_cons_sync.due_ms) >= 0) {
         g_cons_sync.pending = false;
-        cmd_G_CONS("G#CONS");
-    }
-}
 
-/* ---------------------------- ARGUMENT PARSING ---------------------------- */
-static bool cmd_next_int(long min, long max, long* out) {
-    return parse_int(serialcommand.next(), min, max, out);
-}
-
-static bool cmd_next_opt_int(long min, long max, long fallback, long* out) {
-    char* arg = serialcommand.next();
-    if (arg == NULL) {
-        *out = fallback;
-        return true;
-    }
-    return parse_int(arg, min, max, out);
-}
-
-static void cmd_reject_args(const char* command) {
-    LOGE(MODULE_NAME, "%s: Missing or invalid arguments!", command);
-    cmd_send_ACK(command, false);
-}
-
-/* --------------------------------- SETTERS -------------------------------- */
-static void cmd_S_BLINK_blink_device(const char* command) {
-    LOGD(MODULE_NAME, "%s", command);
-    display_device_blink();
-}
-
-static void cmd_S_A_OFF_refresh_auto_off(const char* command) {
-    (void)command;
-    refresh_autooff_timer();
-}
-
-static void cmd_S_DBOND_delete_bond(const char* command) {
-    LOGD(MODULE_NAME, "%s: Delete bonding information", command);
-    ble_clear_bonds();
-}
-
-static void cmd_S_T_OFF_turn_off(const char* command) {
-    LOGD(MODULE_NAME, "%s: Turning off", command);
-    power_off();
-}
-
-static void cmd_S_S_FLE_save_settings(const char* command) {
-    long to_flash;
-    if (!cmd_next_opt_int(0, 1, 0, &to_flash)) {
-        cmd_reject_args(command);
-        return;
-    }
-
-    LOGD(MODULE_NAME, "%s: Saving settings%s", command, to_flash ? " to flash" : "");
-    settings_commit();
-    if (to_flash) {
-        cmd_request_task(CMD_TASK_FLUSH);
-    }
-    cmd_send_ACK(command, true);
-}
-
-static void cmd_S_L_FLE_load_settings(const char* command) {
-    LOGD(MODULE_NAME, "%s: Reverting to saved settings", command);
-    settings_revert();
-    // Saved settings may use other click timings.
-    init_button_behaviour();
-    cmd_send_ACK(command, true);
-}
-
-static void cmd_S_N_RST_reset_device(const char* command) {
-    long save;
-    if (!cmd_next_opt_int(0, 1, 1, &save)) {
-        cmd_reject_args(command);
-        return;
-    }
-
-    LOGD(MODULE_NAME, "%s: Resetting device%s", command, save ? " and saving settings" : "");
-
-    if (save) {
-        settings_commit();
-    }
-    settings_flush();
-    cmd_send_ACK(command, true);
-    delay(200);
-
-    NVIC_SystemReset();
-}
-
-static void cmd_S_F_RST_factory_reset(const char* command) {
-    LOGD(MODULE_NAME, "%s: Factory-resetting device", command);
-    cmd_send_ACK(command, true);
-    delay(200);
-
-    settings_factory_reset();
-    delay(20);
-    NVIC_SystemReset();
-}
-
-static void cmd_S_ADV_start_advertising(const char* command) {
-    long timeout_s;
-    if (!cmd_next_int(0, UINT16_MAX, &timeout_s)) {
-        cmd_reject_args(command);
-        return;
-    }
-
-    LOGD(MODULE_NAME, "%s: Starting advertising for %ld seconds", command, timeout_s);
-    g_adv_timeout_s = (uint16_t)timeout_s;
-    cmd_request_task(CMD_TASK_RESTART_ADV);
-    cmd_send_ACK(command, true);
-}
-
-/* ---------------------------- SETTERS - CONFIG ---------------------------- */
-static void cmd_S_CFG_set_config_index(const char* command) {
-    long config, save;
-    if (!cmd_next_int(0, CONFIG_NUM - 1, &config) || !cmd_next_int(0, 1, &save)) {
-        cmd_reject_args(command);
-        return;
-    }
-
-    LOGD(MODULE_NAME, "%s: setting config index: %ld", command, config);
-    settings->config_cur = (uint8_t)config;
-    set_current_config((uint8_t)config);
-
-    // The new config may switch between direct and click mode.
-    init_button_behaviour();
-    if (save) {
-        settings_commit();
-    }
-    cmd_send_ACK(command, true);
-}
-
-static void cmd_S_CFG_BLE_CONS_set_max_ble_connections(const char* command) {
-    long max_connections, save;
-    if (!cmd_next_int(1, BLE_MAX_CONNECTIONS_LIMIT, &max_connections) || !cmd_next_int(0, 1, &save)) {
-        cmd_reject_args(command);
-        return;
-    }
-
-    LOGD(MODULE_NAME, "%s: ble max connections: %ld", command, max_connections);
-    settings->ble_config.max_connections = (uint8_t)max_connections;
-
-    if (save) {
-        settings_commit();
-    }
-    cmd_send_ACK(command, true);
-}
-
-static void cmd_S_CFG_BLE_TX_set_tx_power(const char* command) {
-    long tx_power, save;
-    if (!cmd_next_int(INT8_MIN, INT8_MAX, &tx_power) || !cmd_next_int(0, 1, &save)) {
-        cmd_reject_args(command);
-        return;
-    }
-
-    LOGD(MODULE_NAME, "%s: ble tx power: %ld dBm", command, tx_power);
-
-    // Rejects unsupported dBm levels, leaving radio and settings unchanged.
-    if (!ble_set_tx_power((int8_t)tx_power)) {
-        cmd_send_ACK(command, false);
-        return;
-    }
-    settings->ble_config.tx_power = (int8_t)tx_power;
-
-    if (save) {
-        settings_commit();
-    }
-    cmd_send_ACK(command, true);
-}
-
-static void cmd_S_CFG_A_OFF_set_auto_off(const char* command) {
-    long cfg_num, time_autooff_s, save;
-    if (!cmd_next_int(0, CONFIG_NUM - 1, &cfg_num) || !cmd_next_int(0, TIME_AUTOOFF_MAX_S, &time_autooff_s) ||
-        !cmd_next_int(0, 1, &save)) {
-        cmd_reject_args(command);
-        return;
-    }
-
-    LOGD(MODULE_NAME, "%s: [%ld] -> auto off time: %ld s", command, cfg_num, time_autooff_s);
-    settings->configs[cfg_num].time_autooff_s = (uint32_t)time_autooff_s;
-    settings->configs[cfg_num].in_use = 1;
-
-    if (save) {
-        settings_commit();
-    }
-    cmd_send_ACK(command, true);
-}
-
-static void cmd_S_CFG_NAME_set_cfg_name(const char* command) {
-    long cfg_num, save;
-    char cfg_name[MAX_CONFIG_NAME_LEN];
-
-    bool valid = cmd_next_int(0, CONFIG_NUM - 1, &cfg_num);
-    char* arg = serialcommand.next();
-    valid = valid && (arg != NULL) && cmd_next_int(0, 1, &save);
-    if (!valid) {
-        cmd_reject_args(command);
-        return;
-    }
-
-    strncpy(cfg_name, arg, MAX_CONFIG_NAME_LEN - 1);
-    cfg_name[MAX_CONFIG_NAME_LEN - 1] = '\0';
-
-    // The app sends spaces as the substitute character 0x1A.
-    for (size_t i = 0; cfg_name[i] != '\0'; i++) {
-        if (cfg_name[i] == 0x1A) {
-            cfg_name[i] = ' ';
+        // Each app gets its own list so ME marks itself.
+        uint16_t conns[BLE_MAX_CONNECTION];
+        uint8_t count = ble_uart_clients(conns, BLE_MAX_CONNECTION);
+        for (uint8_t i = 0; i < count; i++) {
+            struct proto_writer w;
+            proto_begin(&w, g_tx_buf, sizeof(g_tx_buf), PROTO_OP_PUSH_CONS, 0);
+            cmd_put_connections(&w, conns[i]);
+            size_t len = proto_finish(&w);
+            if (len > 0) {
+                cmd_send_chunked_to(conns[i], g_tx_buf, len);
+                cmd_log_frame("->", g_tx_buf, len);
+            }
         }
     }
-
-    LOGD(MODULE_NAME, "%s: [%ld] -> config name: '%s'", command, cfg_num, cfg_name);
-    strncpy(settings->configs[cfg_num].config_name, cfg_name, MAX_CONFIG_NAME_LEN);
-    settings->configs[cfg_num].in_use = 1;
-
-    if (save) {
-        settings_commit();
-    }
-    cmd_send_ACK(command, true);
 }
 
-static void cmd_S_CFG_BTN_TIME_set_button_click_time(const char* command) {
-    long cfg_num, btn_num, timing_double_click_ms, timing_long_click_ms, save;
-    if (!cmd_next_int(0, CONFIG_NUM - 1, &cfg_num) || !cmd_next_int(0, BUTTON_NUM - 1, &btn_num) ||
-        !cmd_next_int(0, BUTTON_TIMING_MAX_MS, &timing_double_click_ms) ||
-        !cmd_next_int(0, BUTTON_TIMING_MAX_MS, &timing_long_click_ms) || !cmd_next_int(0, 1, &save)) {
-        cmd_reject_args(command);
-        return;
-    }
-
-    LOGD(MODULE_NAME,
-         "%s: [%ld] -> button %ld double click: %ld ms - long click: %ld ms",
-         command,
-         cfg_num,
-         btn_num,
-         timing_double_click_ms,
-         timing_long_click_ms);
-    struct button_config* button = &settings->configs[cfg_num].button_configs[btn_num];
-    button->timing_double_click_ms = (uint32_t)timing_double_click_ms;
-    button->timing_long_click_ms = (uint32_t)timing_long_click_ms;
-    settings->configs[cfg_num].in_use = 1;
-
-    if (cfg_num == get_current_config()) {
-        init_button_behaviour();
-    }
-
-    if (save) {
-        settings_commit();
-    }
-    cmd_send_ACK(command, true);
+/* ------------------------------ PAYLOAD BLOCKS ---------------------------- */
+/// Timings are u16 on the wire; settings from older firmware may hold more.
+static uint16_t cmd_clamp_u16(uint32_t value) {
+    return value > UINT16_MAX ? UINT16_MAX : (uint16_t)value;
 }
 
-static void cmd_S_CFG_KEYS_set_keycodes(const char* command) {
-    long cfg_num, btn_num, click_type, modifier, save;
-    long keycodes[6];
+static void cmd_put_configurations(struct proto_writer* w) {
+    proto_put_u8(w, settings->version);
+    proto_put_u8(w, settings->config_cur);
+    proto_put_u8(w, settings->ble_config.max_connections);
+    proto_put_i8(w, settings->ble_config.tx_power);
 
-    bool valid = cmd_next_int(0, CONFIG_NUM - 1, &cfg_num) && cmd_next_int(0, BUTTON_NUM - 1, &btn_num) &&
-                 cmd_next_int(0, CLICK_NUM - 1, &click_type) && cmd_next_int(0, UINT8_MAX, &modifier);
-    for (int key = 0; key < 6 && valid; key++) {
-        valid = cmd_next_int(0, UINT8_MAX, &keycodes[key]);
-    }
-    valid = valid && cmd_next_int(0, 1, &save);
-    if (!valid) {
-        cmd_reject_args(command);
-        return;
-    }
+    // Only configs in use (plus the active one so its data is never stale);
+    // the app rebuilds the unused slots as defaults.
+    size_t count_pos = w->len;
+    uint8_t count = 0;
+    proto_put_u8(w, 0);
 
-    hid_keyboard_report_t* report = &settings->configs[cfg_num].button_configs[btn_num].keycodes[click_type];
-    LOGND(MODULE_NAME, "%s: [%ld] -> button %ld, click type: %ld: ", command, cfg_num, btn_num, click_type);
-    for (int key = 0; key < 6; key++) {
-        report->keycode[key] = (uint8_t)keycodes[key];
-        LOGND("", "0x%02X ", report->keycode[key]);
-    }
-    report->modifier = (uint8_t)modifier;
-    LOGD("", "- modifier: 0x%02X", report->modifier);
-    settings->configs[cfg_num].in_use = 1;
-
-    if (save) {
-        settings_commit();
-    }
-    cmd_send_ACK(command, true);
-}
-
-static void cmd_S_CFG_DEL_delete_config(const char* command) {
-    long cfg_num, save;
-    if (!cmd_next_int(0, CONFIG_NUM - 1, &cfg_num) || !cmd_next_int(0, 1, &save)) {
-        cmd_reject_args(command);
-        return;
-    }
-
-    LOGD(MODULE_NAME, "%s: [%ld] -> deleting config", command, cfg_num);
-    settings_reset_config((uint8_t)cfg_num);
-
-    if (save) {
-        settings_commit();
-    }
-    cmd_send_ACK(command, true);
-}
-
-/* --------------------------------- GETTERS -------------------------------- */
-static void cmd_G_INFO_get_information(const char* command) {
-    cmd_empty_buffer();
-    int idx = snprintf(cmd.buffer,
-                       CMD_BUF_LEN,
-                       "$%s$~MCU_ID<%s>*~BOOT_VER<%s>*~SOFT_VER<%s>*~HARD_VER<%s>*\n",
-                       command,
-                       getMcuUniqueID(),
-                       getBootloaderVersion(),
-                       SOFTWARE_VERSION,
-                       HARDWARE_REVISION);
-    if (!cmd_check_snprintf(command, idx, CMD_BUF_LEN)) {
-        return;
-    }
-    cmd_send_chunked((const uint8_t*)cmd.buffer, (size_t)idx);
-
-    LOGD(MODULE_NAME, "%s", command);
-    cmd_print_buffer();
-}
-
-static void cmd_G_CFGS_get_configurations(const char* command) {
-    long revert;
-    if (!cmd_next_opt_int(0, 1, 0, &revert)) {
-        cmd_reject_args(command);
-        return;
-    }
-
-    if (revert) {
-        LOGD(MODULE_NAME, "%s: Reverting to saved settings before sending", command);
-        settings_revert();
-        init_button_behaviour();
-    }
-
-    cmd_send_configurations(command);
-}
-
-static void cmd_send_configurations(const char* command) {
-    cmd_empty_buffer();
-
-    // Copy the first settings.
-    int cur_idx = 0;
-    int idx = snprintf(cmd.buffer + cur_idx,
-                       CMD_BUF_LEN - cur_idx,
-                       "$%s$~VERSION<%u>*~CFG<%u>*~BLE_MAX_CON<%u>*~BLE_TX<%d>*",
-                       command,
-                       settings->version,
-                       settings->config_cur,
-                       settings->ble_config.max_connections,
-                       settings->ble_config.tx_power);
-    if (!cmd_check_snprintf(command, idx, CMD_BUF_LEN - cur_idx)) {
-        return;
-    }
-    cur_idx += idx;
-
-    // Loop over all configs, but only send those in use (plus the active one so
-    // its data is never stale). Unused slots are reconstructed as defaults by
-    // the app from their absence.
-    for (int cfg = 0; cfg < CONFIG_NUM; cfg++) {
-        if (!settings->configs[cfg].in_use && cfg != settings->config_cur) {
+    for (uint8_t cfg = 0; cfg < CONFIG_NUM; cfg++) {
+        const struct user_config* config = &settings->configs[cfg];
+        if (!config->in_use && cfg != settings->config_cur) {
             continue;
         }
+        count++;
 
-        idx = snprintf(cmd.buffer + cur_idx,
-                       CMD_BUF_LEN - cur_idx,
-                       "~A-%i<%lu>*~C-%i<%s>*~U-%i<%u>*",
-                       cfg,
-                       settings->configs[cfg].time_autooff_s,
-                       cfg,
-                       settings->configs[cfg].config_name,
-                       cfg,
-                       settings->configs[cfg].in_use);
-        if (!cmd_check_snprintf(command, idx, CMD_BUF_LEN - cur_idx)) {
-            return;
-        }
-        cur_idx += idx;
-
-        // Primary, secondary, and tertiary button
-        for (int button = 0; button < BUTTON_NUM; button++) {
-
-            // Single, double, and triple click
-            for (int click = 0; click < CLICK_NUM; click++) {
-                idx = snprintf(cmd.buffer + cur_idx, CMD_BUF_LEN - cur_idx, "~K-%i-%i-%i<", cfg, button, click);
-                if (!cmd_check_snprintf(command, idx, CMD_BUF_LEN - cur_idx)) {
-                    return;
-                }
-                cur_idx += idx;
-
-                // Modifiers
-                idx = snprintf(cmd.buffer + cur_idx,
-                               CMD_BUF_LEN - cur_idx,
-                               "%u,",
-                               settings->configs[cfg].button_configs[button].keycodes[click].modifier);
-                if (!cmd_check_snprintf(command, idx, CMD_BUF_LEN - cur_idx)) {
-                    return;
-                }
-                cur_idx += idx;
-
-                // Consumer keys encode the usage code in fixed byte positions
-                // ([hi, lo, .., 0xFF]); a high byte of 0 must NOT be stripped or
-                // the app can't reconstruct the code. Send all 6 bytes for them.
-                bool is_consumer =
-                    keyreport_is_consumer(&settings->configs[cfg].button_configs[button].keycodes[click]);
-
-                // Keycodes
-                for (int code = 0; code < 6; code++) {
-                    // Skip zero keycodes.
-                    if (!is_consumer &&
-                        settings->configs[cfg].button_configs[button].keycodes[click].keycode[code] == HID_KEY_NONE) {
-                        continue;
-                    }
-                    idx = snprintf(cmd.buffer + cur_idx,
-                                   CMD_BUF_LEN - cur_idx,
-                                   "%u%s",
-                                   settings->configs[cfg].button_configs[button].keycodes[click].keycode[code],
-                                   (code != (6 - 1)) ? "," : "");
-                    if (!cmd_check_snprintf(command, idx, CMD_BUF_LEN - cur_idx)) {
-                        return;
-                    }
-                    cur_idx += idx;
-                }
-                idx = snprintf(cmd.buffer + cur_idx, CMD_BUF_LEN - cur_idx, ">*");
-                if (!cmd_check_snprintf(command, idx, CMD_BUF_LEN - cur_idx)) {
-                    return;
-                }
-                cur_idx += idx;
+        proto_put_u8(w, cfg);
+        proto_put_u8(w, config->in_use);
+        proto_put_u32(w, config->time_autooff_s);
+        proto_put_str(w, config->config_name, MAX_CONFIG_NAME_LEN - 1);
+        for (uint8_t btn = 0; btn < BUTTON_NUM; btn++) {
+            const struct button_config* button = &config->button_configs[btn];
+            proto_put_u16(w, cmd_clamp_u16(button->timing_double_click_ms));
+            proto_put_u16(w, cmd_clamp_u16(button->timing_long_click_ms));
+            for (uint8_t click = 0; click < CLICK_NUM; click++) {
+                proto_put_u8(w, button->keycodes[click].modifier);
+                proto_put_bytes(w, button->keycodes[click].keycode, sizeof(button->keycodes[click].keycode));
             }
-            idx = snprintf(cmd.buffer + cur_idx,
-                           CMD_BUF_LEN - cur_idx,
-                           "~DC-%i-%i<%lu>*",
-                           cfg,
-                           button,
-                           settings->configs[cfg].button_configs[button].timing_double_click_ms);
-            if (!cmd_check_snprintf(command, idx, CMD_BUF_LEN - cur_idx)) {
-                return;
-            }
-            cur_idx += idx;
-
-            idx = snprintf(cmd.buffer + cur_idx,
-                           CMD_BUF_LEN - cur_idx,
-                           "~LC-%i-%i<%lu>*",
-                           cfg,
-                           button,
-                           settings->configs[cfg].button_configs[button].timing_long_click_ms);
-            if (!cmd_check_snprintf(command, idx, CMD_BUF_LEN - cur_idx)) {
-                return;
-            }
-            cur_idx += idx;
         }
     }
-    idx = snprintf(cmd.buffer + cur_idx, CMD_BUF_LEN - cur_idx, "\n");
-    if (!cmd_check_snprintf(command, idx, CMD_BUF_LEN - cur_idx)) {
-        return;
+
+    if (!w->overflow) {
+        w->buf[count_pos] = count;
     }
-    cur_idx += idx;
-
-    // Send over ble.
-    cmd_send_chunked((const uint8_t*)cmd.buffer, cur_idx);
-
-    LOGD(MODULE_NAME, "%s", command);
-    cmd_print_buffer();
 }
 
-static void cmd_G_BNDS_get_bondings(const char* command) {
-    cmd_empty_buffer();
-
-    File dir(BOND_DIR_PRPH, FILE_O_READ, InternalFS);
-    File file(InternalFS);
-
-    uint8_t device_count = 0;
-    int cur_idx = 0;
-    int idx = snprintf(cmd.buffer + cur_idx, CMD_BUF_LEN - cur_idx, "$%s$", command);
-    if (!cmd_check_snprintf(command, idx, CMD_BUF_LEN - cur_idx)) {
-        return;
-    }
-    cur_idx += idx;
-
-    while ((file = dir.openNextFile(FILE_O_READ))) {
-        if (!file.isDirectory() && ble_bdata_skip_field(&file)) {
-            int len = file.read();
-            if (len > 0) {
-                // Get the device name.
-                char devname[64] = {0};
-                if (len > (int)sizeof(devname) - 1) {
-                    len = sizeof(devname) - 1;
-                }
-                file.read(devname, len);
-                devname[len] = '\0';
-
-                idx = snprintf(cmd.buffer + cur_idx,
-                               CMD_BUF_LEN - cur_idx,
-                               "~DEV-%i<%s>*~MAC-%i<%s>*",
-                               device_count,
-                               devname,
-                               device_count,
-                               file.name());
-                if (!cmd_check_snprintf(command, idx, CMD_BUF_LEN - cur_idx)) {
-                    return;
-                }
-                cur_idx += idx;
-                device_count++;
-            }
-        }
-        file.close();
-    }
-    file.close();
-    dir.close();
-
-    idx = snprintf(cmd.buffer + cur_idx, CMD_BUF_LEN - cur_idx, "\n");
-    if (!cmd_check_snprintf(command, idx, CMD_BUF_LEN - cur_idx)) {
-        return;
-    }
-    cur_idx += idx;
-    cmd_send_chunked((const uint8_t*)cmd.buffer, (size_t)cur_idx);
-
-    LOGD(MODULE_NAME, "%s", command);
-    cmd_print_buffer();
-}
-
-/// Build the connection list into cmd.buffer; ME marks @p self. @return length, or -1 on overflow.
-static int cmd_build_cons(const char* command, uint16_t self) {
-    cmd_empty_buffer();
-
-    int cur_idx = 0;
-    int idx = snprintf(cmd.buffer + cur_idx, CMD_BUF_LEN - cur_idx, "$%s$", command);
-    if (!cmd_check_snprintf(command, idx, CMD_BUF_LEN - cur_idx)) {
-        return -1;
-    }
-    cur_idx += idx;
+static void cmd_put_connections(struct proto_writer* w, uint16_t self) {
+    size_t count_pos = w->len;
+    uint8_t count = 0;
+    proto_put_u8(w, 0);
 
     for (uint16_t con = 0; con < BLE_MAX_CONNECTION; con++) {
         if (!ble_is_connected(con)) {
@@ -870,121 +690,52 @@ static int cmd_build_cons(const char* command, uint16_t self) {
         bool bonded = false;
         ble_get_connection_info(con, central_name, &central_addr, &bonded);
 
-        idx = snprintf(cmd.buffer + cur_idx,
-                       CMD_BUF_LEN - cur_idx,
-                       "~DEV-%i<%s>*~MAC-%i<%02X%02X%02X%02X%02X%02X>*~BND-%i<%i>*~HID-%i<%i>*~APP-%i<%i>*~ME-%i<%i>*",
-                       con,
-                       central_name,
-                       con,
-                       central_addr.addr[0],
-                       central_addr.addr[1],
-                       central_addr.addr[2],
-                       central_addr.addr[3],
-                       central_addr.addr[4],
-                       central_addr.addr[5],
-                       con,
-                       bonded ? 1 : 0,
-                       con,
-                       ble_hid_enabled(con) ? 1 : 0,
-                       con,
-                       ble_uart_is_client(con) ? 1 : 0,
-                       con,
-                       con == self ? 1 : 0);
-        if (!cmd_check_snprintf(command, idx, CMD_BUF_LEN - cur_idx)) {
-            return -1;
-        }
-        cur_idx += idx;
+        uint8_t flags = 0;
+        flags |= bonded ? PROTO_CON_BONDED : 0;
+        flags |= ble_hid_enabled(con) ? PROTO_CON_HID : 0;
+        flags |= ble_uart_is_client(con) ? PROTO_CON_APP : 0;
+        flags |= (con == self) ? PROTO_CON_ME : 0;
+
+        proto_put_u8(w, (uint8_t)con);
+        proto_put_u8(w, flags);
+        proto_put_bytes(w, central_addr.addr, sizeof(central_addr.addr));
+        proto_put_str(w, central_name, sizeof(central_name));
+        count++;
     }
 
-    idx = snprintf(cmd.buffer + cur_idx, CMD_BUF_LEN - cur_idx, "\n");
-    if (!cmd_check_snprintf(command, idx, CMD_BUF_LEN - cur_idx)) {
-        return -1;
-    }
-    return cur_idx + idx;
-}
-
-static void cmd_G_CONS(const char* command) {
-    LOGD(MODULE_NAME, "%s", command);
-
-    // A reply goes to the sender only.
-    uint16_t reply_conn = ble_uart_reply_conn();
-    if (reply_conn != BLE_CONN_HANDLE_INVALID) {
-        int len = cmd_build_cons(command, reply_conn);
-        if (len > 0) {
-            cmd_send_chunked((const uint8_t*)cmd.buffer, (size_t)len);
-        }
-        return;
-    }
-
-    // Pushed: each app gets its own list so ME marks itself.
-    uint16_t conns[BLE_MAX_CONNECTION];
-    uint8_t count = ble_uart_clients(conns, BLE_MAX_CONNECTION);
-    for (uint8_t i = 0; i < count; i++) {
-        int len = cmd_build_cons(command, conns[i]);
-        if (len > 0) {
-            cmd_send_chunked_to(conns[i], (const uint8_t*)cmd.buffer, (size_t)len);
-        }
+    if (!w->overflow) {
+        w->buf[count_pos] = count;
     }
 }
 
-static void cmd_default(const char* command) {
-    cmd_empty_buffer();
-
-    int idx = snprintf(cmd.buffer, CMD_BUF_LEN, "$%s$~ERR*\n", command);
-    if (!cmd_check_snprintf("CMD Default", idx, CMD_BUF_LEN)) {
-        return;
+/* ---------------------------------- PUSHES -------------------------------- */
+static void cmd_push(uint8_t op, const uint8_t* payload, size_t len) {
+    uint8_t frame[PROTO_HEADER_LEN + 2];
+    struct proto_writer w;
+    proto_begin(&w, frame, sizeof(frame), op, 0);
+    proto_put_bytes(&w, payload, len);
+    size_t frame_len = proto_finish(&w);
+    if (frame_len > 0) {
+        cmd_send_chunked(frame, frame_len);
+        cmd_log_frame("->", frame, frame_len);
     }
-    cmd_send_chunked((const uint8_t*)cmd.buffer, (size_t)idx);
-
-    LOGW(MODULE_NAME, "Unrecognized command %s", cmd.buffer);
-
-    LOGD(MODULE_NAME, "Commands:");
-    uint8_t command_count = serialcommand.getCommandCount();
-    char buf[SERIALCOMMAND_MAXCOMMANDLENGTH] = {0};
-    char ble_buf[SERIALCOMMAND_MAXCOMMANDLENGTH] = {0};
-    for (uint8_t i = 0; i < command_count; i++) {
-        serialcommand.getCommandName(i, buf, SERIALCOMMAND_MAXCOMMANDLENGTH);
-        LOGD(MODULE_NAME, "  %s", buf);
-
-        snprintf(ble_buf, SERIALCOMMAND_MAXCOMMANDLENGTH, "%s\n", buf);
-        cmd_send_chunked((const uint8_t*)ble_buf, strlen(ble_buf));
-    }
-}
-
-void cmd_digest(char input) {
-    serialcommand.readSerialFromChar(input);
 }
 
 void cmd_send_keyclick(enum buttons button, enum click_type click) {
-    cmd_empty_buffer();
-    int idx = snprintf(cmd.buffer, CMD_BUF_LEN, "$P#KEYC$~KEY-%i<%i>*\n", button, click);
-    if (!cmd_check_snprintf("P#KEYC", idx, CMD_BUF_LEN)) {
-        return;
-    }
-    cmd_send_chunked((const uint8_t*)cmd.buffer, (size_t)idx);
-    cmd_print_buffer();
+    const uint8_t payload[] = {(uint8_t)button, (uint8_t)click};
+    cmd_push(PROTO_OP_PUSH_KEY_CLICK, payload, sizeof(payload));
 }
 
 void cmd_send_keypress(enum buttons button, bool pressed) {
-    cmd_empty_buffer();
-    int idx = snprintf(cmd.buffer, CMD_BUF_LEN, "$P#KEYP$~KEY-%i<%i>*\n", button, pressed);
-    if (!cmd_check_snprintf("P#KEYP", idx, CMD_BUF_LEN)) {
-        return;
-    }
-    cmd_send_chunked((const uint8_t*)cmd.buffer, (size_t)idx);
-    cmd_print_buffer();
+    const uint8_t payload[] = {(uint8_t)button, (uint8_t)(pressed ? 1 : 0)};
+    cmd_push(PROTO_OP_PUSH_KEY_PRESS, payload, sizeof(payload));
 }
 
 void cmd_send_config(uint8_t config) {
-    cmd_empty_buffer();
-    int idx = snprintf(cmd.buffer, CMD_BUF_LEN, "$P#CONF$~CFG_CUR<%i>*\n", config);
-    if (!cmd_check_snprintf("P#CONF", idx, CMD_BUF_LEN)) {
-        return;
-    }
-    cmd_send_chunked((const uint8_t*)cmd.buffer, (size_t)idx);
-    cmd_print_buffer();
+    cmd_push(PROTO_OP_PUSH_CFG_IDX, &config, 1);
 }
 
+/* ---------------------------------- SENDING ------------------------------- */
 static void cmd_send_chunked(const uint8_t* buf, size_t len) {
     // A reply goes to the sender of the command being processed only;
     // pushed messages go to every connected app (except g_send_skip_conn).
@@ -1006,7 +757,6 @@ static void cmd_send_chunked(const uint8_t* buf, size_t len) {
 }
 
 static void cmd_send_chunked_to(uint16_t conn_hdl, const uint8_t* buf, size_t len) {
-    // [TODO] Make sending more reliable by sending the total length and checking for it in the app.
     uint16_t mtu = ble_uart_mtu(conn_hdl);
     if (mtu <= 3) {
         // Guard against an underflow/zero packet size, which would make the send
@@ -1087,22 +837,22 @@ static void cmd_send_chunked_to(uint16_t conn_hdl, const uint8_t* buf, size_t le
     }
 }
 
-static bool cmd_check_snprintf(const char* cmd_name, int idx, size_t remaining_space) {
-    bool success = true;
-    if ((idx < 0) || ((size_t)idx >= remaining_space)) {
-        LOGE(MODULE_NAME, "%s: Buffer overflow", cmd_name);
-        success = false;
-    }
-    return success;
-}
-
-static void cmd_empty_buffer(void) {
-    memset(cmd.buffer, 0, (size_t)CMD_BUF_LEN);
-}
-
-static void cmd_print_buffer(void) {
+static void cmd_log_frame(const char* dir, const uint8_t* frame, size_t len) {
+    (void)dir;
+    (void)frame;
+    (void)len;
 #if CONFIG_LOG_LEVEL >= LOG_DEBUG
-    Serial.print(DEBUG_COLOR MODULE_NAME CLR_RESET "-> ");
-    Serial.print(cmd.buffer);
+    struct proto_header header;
+    if (!proto_parse_header(frame, len, &header)) {
+        return;
+    }
+    LOGD(MODULE_NAME, "%s %s%s seq %u, %u B", dir, proto_op_name(header.op),
+         (header.op & PROTO_RESPONSE) ? " rsp" : "", header.seq, (unsigned)len);
+#endif
+#if CONFIG_LOG_LEVEL >= LOG_TRACE
+    for (size_t i = 0; i < len; i++) {
+        LOGNT("", "%02X ", frame[i]);
+    }
+    LOGT("", "");
 #endif
 }

@@ -8,13 +8,10 @@
 #include "settings.h"
 
 /* -------------------------------- SETTINGS -------------------------------- */
-/// [OPT] Delay between packets.
-#define PACKET_DELAY_MS        21
-
 /// [OPT] Number of times to retry sending a packet.
 #define PACKET_RESEND_COUNT    10
 
-/// [OPT] Delay between packet resends. Added to @ref PACKET_DELAY_MS.
+/// [OPT] Delay between packet resends.
 #define PACKET_RESEND_DELAY_MS 7
 
 /* -------------------------------- FUNCTIONS ------------------------------- */
@@ -34,19 +31,19 @@ bool cmd_task_pending(void);
 /// @return true if an operation was performed, false if none was pending.
 bool cmd_process_task(void);
 
-/// Feed a single character to the command parser.
-void cmd_digest(char input);
+/// Handle one complete request frame and send its response.
+void cmd_handle_frame(const uint8_t* frame, size_t len);
 
-/// Send a key click event. A click is a press followed by a release.
-/// $P#KEYC$~KEY-{button:int 0-2}<{click:int 0-2}>*
+/// Feed one byte of the USB serial stream; complete frames are handled.
+void cmd_digest(uint8_t byte);
+
+/// Push a key click event (PUSH_KEY_CLICK). A click is a press followed by a release.
 void cmd_send_keyclick(enum buttons button, enum click_type click);
 
-/// Send a key press/release event.
-/// $P#KEYP$~KEY-{button:int 0-2}<{pressed:bool}>*
+/// Push a key press/release event (PUSH_KEY_PRESS).
 void cmd_send_keypress(enum buttons button, bool pressed);
 
-/// Send the current configuration index.
-/// $P#CONF$~CFG_CUR<{config:int 0-15}>*
+/// Push the current configuration index (PUSH_CFG_IDX).
 void cmd_send_config(uint8_t config);
 
 #endif // H_COMMAND

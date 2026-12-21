@@ -8,6 +8,7 @@
 #include "settings.h"
 #include "soft_timer.h"
 #include "keyreport.h"
+#include "proto.h"
 #include <bluefruit.h>
 #include <Adafruit_LittleFS.h>
 #include <InternalFileSystem.h>
@@ -47,25 +48,24 @@ static struct settings* settings;
 // Pairing handshake: set by the callback task, resolved by the main loop.
 static volatile enum pairing_status g_pairing_state = PAIRING_IDLE;
 
-// UART routing. Several centrals can be connected at once, so incoming bytes
-// are assembled into lines per connection (in the Bluefruit callback task).
 // Pairing prompt blink timing.
 #define PAIRING_BLINK_ASK_MS     120
 #define PAIRING_BLINK_CONFIRM_MS 60
 #define PAIRING_CONFIRM_TOGGLES  8
 
-#define UART_RX_LINE_LEN  128 ///< Longer lines are truncated (the parser takes 64).
-#define UART_RX_QUEUE_LEN 8   ///< Complete lines waiting for the main loop.
-struct uart_rx_line {
+// UART routing. Several centrals can be connected at once, so incoming bytes
+// are assembled into frames per connection (in the Bluefruit callback task).
+#define UART_RX_QUEUE_LEN 8 ///< Complete frames waiting for the main loop.
+struct uart_rx_frame {
     uint16_t conn_hdl;
     uint16_t len;
-    char data[UART_RX_LINE_LEN];
+    uint8_t data[PROTO_MAX_REQUEST_FRAME];
 };
 
-// Partial lines per connection; only touched in the callback task.
-static struct uart_rx_line g_uart_rx_partial[BLE_MAX_CONNECTION];
+// Partial frames per connection; only touched in the callback task.
+static struct proto_rx g_uart_rx_partial[BLE_MAX_CONNECTION];
 
-// Bumped on disconnect so a partial line of a previous connection with the
+// Bumped on disconnect so a partial frame of a previous connection with the
 // same handle is dropped. g_uart_rx_epoch_seen is only touched in the callback task.
 static volatile uint32_t g_uart_rx_epoch[BLE_MAX_CONNECTION];
 static uint32_t g_uart_rx_epoch_seen[BLE_MAX_CONNECTION];
@@ -81,7 +81,7 @@ static QueueHandle_t g_uart_rx_queue = NULL;
 // can tell the apps about the changed connection list.
 static volatile uint32_t g_conn_change_count = 0;
 
-// Sender of the line being processed by the main loop, or invalid.
+// Sender of the frame being processed by the main loop, or invalid.
 static uint16_t g_uart_reply_conn = BLE_CONN_HANDLE_INVALID;
 
 // Keypress handling.
@@ -151,8 +151,8 @@ void ble_init(const char* ble_name, struct settings* settings_in) {
     // Find out when the central enables notifications on these characteristics.
     bleuart.setNotifyCallback(uart_notify_cb);
 
-    // Assemble incoming UART data per connection (see uart_rx_cb).
-    g_uart_rx_queue = xQueueCreate(UART_RX_QUEUE_LEN, sizeof(struct uart_rx_line));
+    // Assemble incoming UART frames per connection (see uart_rx_cb).
+    g_uart_rx_queue = xQueueCreate(UART_RX_QUEUE_LEN, sizeof(struct uart_rx_frame));
     bleuart.setRxCallback(uart_rx_cb);
 
     // Start BLE HID service.
@@ -186,11 +186,11 @@ static void uart_rx_cb(uint16_t conn_hdl) {
         return;
     }
 
-    struct uart_rx_line* line = &g_uart_rx_partial[conn_hdl];
+    struct proto_rx* rx = &g_uart_rx_partial[conn_hdl];
     uint32_t epoch = g_uart_rx_epoch[conn_hdl];
     if (g_uart_rx_epoch_seen[conn_hdl] != epoch) {
         g_uart_rx_epoch_seen[conn_hdl] = epoch;
-        line->len = 0;
+        proto_rx_reset(rx);
     }
 
     // Becoming an app client changes the connection list.
@@ -199,16 +199,19 @@ static void uart_rx_cb(uint16_t conn_hdl) {
     }
     g_uart_client_epoch[conn_hdl] = epoch + 1;
 
+    uint32_t now = millis();
     while (bleuart.available()) {
-        char ch = (char)bleuart.read();
-        if (ch == '\n') {
-            line->conn_hdl = conn_hdl;
-            if (xQueueSend(g_uart_rx_queue, line, 0) != pdTRUE) {
+        enum proto_rx_result result = proto_rx_push(rx, (uint8_t)bleuart.read(), now);
+        if (result == PROTO_RX_OVERSIZE) {
+            LOGW(MODULE_NAME, "[%u] UART frame too long, dropped", conn_hdl);
+        } else if (result == PROTO_RX_FRAME) {
+            struct uart_rx_frame frame;
+            frame.conn_hdl = conn_hdl;
+            frame.len = (uint16_t)rx->len;
+            memcpy(frame.data, rx->buf, rx->len);
+            if (xQueueSend(g_uart_rx_queue, &frame, 0) != pdTRUE) {
                 LOGW(MODULE_NAME, "[%u] UART RX queue full, command dropped", conn_hdl);
             }
-            line->len = 0;
-        } else if (line->len < UART_RX_LINE_LEN) {
-            line->data[line->len++] = ch;
         }
     }
 }
@@ -251,7 +254,7 @@ void ble_restart_advertising(uint16_t timeout) {
 void ble_disconnect_cb(uint16_t conn_handle, uint8_t reason) {
     LOGI(MODULE_NAME, "[%lu] Disconnected, reason = 0x%02X", conn_handle, reason);
 
-    // Drop any partial UART line of this connection.
+    // Drop any partial UART frame of this connection.
     if (conn_handle < BLE_MAX_CONNECTION) {
         g_uart_rx_epoch[conn_handle]++;
     }
@@ -548,17 +551,14 @@ void ble_notify_battery(uint8_t battery_level) {
     }
 }
 
-void ble_uart_process(void (*digest)(char)) {
+void ble_uart_process(void (*handle)(const uint8_t* frame, size_t len)) {
     if (g_uart_rx_queue == NULL) {
         return;
     }
-    struct uart_rx_line line;
-    while (xQueueReceive(g_uart_rx_queue, &line, 0) == pdTRUE) {
-        g_uart_reply_conn = line.conn_hdl;
-        for (uint16_t i = 0; i < line.len; i++) {
-            digest(line.data[i]);
-        }
-        digest('\n');
+    struct uart_rx_frame frame;
+    while (xQueueReceive(g_uart_rx_queue, &frame, 0) == pdTRUE) {
+        g_uart_reply_conn = frame.conn_hdl;
+        handle(frame.data, frame.len);
         g_uart_reply_conn = BLE_CONN_HANDLE_INVALID;
     }
 }

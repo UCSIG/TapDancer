@@ -259,13 +259,10 @@ void loop() {
         }
     }
 
-    // Parse incoming ble uart or serial uart messages.
-    // BLE lines are processed whole, each answered to its sender.
-    ble_uart_process(cmd_digest);
+    // Handle incoming command frames; BLE frames are answered to their sender.
+    ble_uart_process(cmd_handle_frame);
     while (Serial.available()) {
-        uint8_t ch;
-        ch = (uint8_t)Serial.read();
-        cmd_digest(ch);
+        cmd_digest((uint8_t)Serial.read());
     }
 
     // Tell other connected apps about config changes.
