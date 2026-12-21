@@ -91,7 +91,7 @@ app command ──► settings (RAM, live)
 - The board holds its own power on through `PIN_POWER_EN`. Releasing it switches the pedal off (0.16 µA). On USB power the MCU keeps running, so the firmware notices that and carries on.
 - The DC-DC converter is enabled and the onboard LEDs are kept off. The battery voltage divider can be switched off with `PIN_VOLT_DIV_EN`.
 - The CPU sleeps whenever no task is ready: `idle.cpp` overrides the FreeRTOS idle hook to wait for the next event. Without it, FreeRTOS only sleeps for idle periods of 2+ ticks and the idle task spins through shorter ones. The hook also clears pending FPU exceptions, which would otherwise wake the CPU immediately after float math.
-- Radio: fast advertising (20 ms) only for 15 s after power-on, a connect or a disconnect, then 417.5 ms. The pedal requests a peripheral latency of 16, so it skips connection events while it has nothing to send; key presses still go out at the next event.
+- Radio: fast advertising (20 ms) only for 15 s after power-on, a connect or a disconnect, then 417.5 ms. The pedal requests a peripheral latency of 4, so it skips connection events while it has nothing to send; key presses still go out at the next event.
 - Measured connected to one host at +8 dBm (4 connections allowed), each step on top of the previous one:
 
   | Change | Current |
@@ -100,7 +100,7 @@ app command ──► settings (RAM, live)
   | `delay(1)` per loop pass | 4.16 mA |
   | Sleep in the idle hook | 1.46 mA |
   | Slow advertising after 15 s | 1.0 mA |
-  | Peripheral latency 16 | 822 µA |
+  | Peripheral latency 16 (now 4, for faster app sync) | 822 µA |
   | Loop pass every 10 ms | 560 µA |
 
   That is about 2100 h (almost 90 days) connected on a 1200 mAh cell, up from about 270 h. Advertising with fading LEDs has not been re-measured.

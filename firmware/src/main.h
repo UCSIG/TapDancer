@@ -109,7 +109,7 @@
 /// event; only data from the host can wait up to interval * (latency + 1).
 /// The host decides, so check the granted values in the log.
 #define BLE_CONN_INTERVAL                          9
-#define BLE_PERIPHERAL_LATENCY                     16
+#define BLE_PERIPHERAL_LATENCY                     4
 
 /// [OPT] Interval after which the connection is closed if not in range in ms.
 #define BLE_SUPERVISION_TIMEOUT_MS                 ((uint32_t)4000)
