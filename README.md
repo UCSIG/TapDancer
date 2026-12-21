@@ -61,8 +61,8 @@ The PCB sits inside an off-the-shelf Roland DP-2 sustain pedal. The repository c
 - 16 configurations stored on the device; optionally selectable in hardware with jumpers (R2R DAC)
 - Up to four simultaneous host connections
 - Standard BLE pairing and bonding
-- Three LEDs for battery level, configuration changes and the auto-off countdown
-- Configurable auto-off after inactivity (10 minutes by default)
+- Three LEDs for battery level, configuration changes and the auto-off countdown; they fade in and out while nothing is connected
+- Configurable auto-off after inactivity (15 minutes by default, 5 minutes while nothing is connected)
 - Around 370 hours of connected runtime on a 1200 mAh cell; 0.16 µA when off
 - Companion app for Android, iOS, Windows, macOS and Linux
 
@@ -78,7 +78,7 @@ The PCB sits inside an off-the-shelf Roland DP-2 sustain pedal. The repository c
 | Battery | Li-ion / LiPo, approx. 1200 mAh typical |
 | Current draw | 3.2 mA connected, 10 mA advertising, 0.16 µA off |
 | Connected runtime | Approx. 370 h at 1200 mAh |
-| Auto-off | Configurable, 10 min default |
+| Auto-off | Configurable, 15 min default (5 min while nothing is connected) |
 | Hardware revision | v1.0.0 |
 
 Power measurements and the R2R DAC calculations are in [`pcb/tapdancer_v1.0/measurements/`](pcb/tapdancer_v1.0/measurements/).

@@ -91,7 +91,8 @@ app command ──► settings (RAM, live)
 - The board holds its own power on through `PIN_POWER_EN`. Releasing it switches the pedal off (0.16 µA). On USB power the MCU keeps running, so the firmware notices that and carries on.
 - The DC-DC converter is enabled and the onboard LEDs are kept off. The battery voltage divider can be switched off with `PIN_VOLT_DIV_EN`.
 - Measured: 3.2 mA connected, about 10 mA advertising with LEDs, so about 370 h connected on a 1200 mAh cell.
-- Auto-off (15 min by default, per config) blinks a warning for 6.4 s, which any button press aborts. Below 2.9 V the pedal disconnects and powers off.
+- Auto-off (15 min by default, per config) blinks a warning for 6.4 s, which any button press aborts. While nothing is connected it turns off after 5 min at the latest. Below 2.9 V the pedal disconnects and powers off.
+- LEDs: the battery level for 3 s after power-on (a low battery blinks its single LED, faster below 3.1 V). While nothing is connected, the battery LEDs fade in and out (hardware PWM); once connected they are off.
 
 ## Inputs
 

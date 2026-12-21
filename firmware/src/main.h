@@ -34,9 +34,21 @@
 /// [OPT] How long to display the battery level after startup using the leds in ms.
 #define TIME_DISPLAY_BATTERY_VOLTAGE_MS            3000
 
+/// [OPT] Blink interval of the single battery led at low battery, and below BAT_1_THRSH_MV, in ms.
+#define BATTERY_LOW_BLINK_MS                       500
+#define BATTERY_CRITICAL_BLINK_MS                  150
+
+/// [OPT] Fading of the battery leds while nothing is connected: period and update step in ms.
+#define LED_FADE_PERIOD_MS                         3000
+#define LED_FADE_STEP_MS                           20
+
 /// [OPT] Auto-off warning: number of led toggles and their interval in ms.
 #define AUTO_OFF_WARNING_TOGGLES                   32
 #define AUTO_OFF_WARNING_BLINK_MS                  200
+
+/* ---------------------------- AUTO-OFF SETTINGS --------------------------- */
+/// [OPT] Auto-off time in s while nothing is connected, if shorter than the config's (0: none).
+#define AUTO_OFF_UNCONNECTED_S                     ((uint32_t)300)
 
 /* ---------------------------- BATTERY SETTINGS ---------------------------- */
 /// [OPT] Battery level thresholds.

@@ -35,6 +35,14 @@ static uint8_t config_cur = 0;
 // Configs and mappings.
 static uint8_t led_pin_mapping[LED_NUM] = {PIN_LED_1, PIN_LED_2, PIN_LED_3};
 
+// PWM for fading the leds; while attached, digitalWrite has no effect on them.
+#define LED_PWM_TOKEN 0x4C454453 // "LEDS"
+static HardwarePWM* const led_pwm = &HwPWM2;
+static bool led_pwm_attached = false;
+
+// Auto-off time in s currently running (see refresh_autooff_timer).
+static uint32_t autooff_s = 0;
+
 // Timers.
 static soft_timer_t timer_startup;
 static soft_timer_t timer_battery;
@@ -60,7 +68,10 @@ static void set_startup_timer(void);
 
 /* --------------------------------- DISPLAY -------------------------------- */
 static void led_enable(uint8_t led, bool enable);
+static void led_pwm_detach(void);
+static uint8_t battery_led_count(float battery_voltage_mv);
 static void display_battery_level(void);
+static void display_idle(void);
 static bool auto_off_process(void);
 static void display_battery_empty(void);
 static void display_config_changed(void);
@@ -153,7 +164,6 @@ void setup() {
 }
 
 void loop() {
-    static bool connection_status_changed = false;
     static uint8_t connections_prev = 0;
 
     // Ignore buttons until all are released (after power-on and prompts).
@@ -216,20 +226,19 @@ void loop() {
         }
     }
 
-    // Display the current battery level if nothing is connected and after startup.
+    // The auto-off time depends on whether anything is connected.
     uint8_t connections = ble_get_connected();
-    if ((connections == 0) || !timer_is_expired(&timer_startup)) {
-        display_battery_level();
-    } else {
-        if (connections != connections_prev) {
-            connections_prev = connections;
-            connection_status_changed = true;
-        }
+    if (connections != connections_prev) {
+        connections_prev = connections;
+        refresh_autooff_timer();
+    }
 
-        if (connection_status_changed) {
-            connection_status_changed = false;
-            refresh_autooff_timer();
-        }
+    // Battery level after startup, fading battery leds while nothing is connected.
+    if (!timer_is_expired(&timer_startup)) {
+        display_battery_level();
+    } else if (connections == 0) {
+        display_idle();
+    } else {
         leds_enable(false);
     }
 
@@ -481,7 +490,35 @@ static void led_enable(uint8_t led, bool enable) {
     if (led >= LED_NUM) {
         return;
     }
+    led_pwm_detach();
     digitalWrite(led_pin_mapping[led], enable ? LOW : HIGH);
+}
+
+/// Hand the leds back from the PWM to plain GPIO (off) and stop the PWM.
+static void led_pwm_detach(void) {
+    if (!led_pwm_attached) {
+        return;
+    }
+    led_pwm_attached = false;
+    led_pwm->stop();
+    for (int led = 0; led < LED_NUM; led++) {
+        led_pwm->removePin(led_pin_mapping[led]);
+        digitalWrite(led_pin_mapping[led], HIGH);
+    }
+}
+
+/// Number of leds for the battery level: 3, 2, 1, or 0 when critical.
+static uint8_t battery_led_count(float battery_voltage_mv) {
+    if (battery_voltage_mv >= BAT_3_THRSH_MV) {
+        return 3;
+    }
+    if (battery_voltage_mv >= BAT_2_THRSH_MV) {
+        return 2;
+    }
+    if (battery_voltage_mv >= BAT_1_THRSH_MV) {
+        return 1;
+    }
+    return 0;
 }
 
 void leds_enable(bool enable) {
@@ -490,30 +527,61 @@ void leds_enable(bool enable) {
     }
 }
 
+/// Battery level on the leds; a low battery blinks its single led, faster when critical.
 static void display_battery_level(void) {
     static soft_timer_t timer_blink;
+    static bool toggle = true;
 
-    float battery_voltage_mv = get_battery_voltage_mv();
-    if (battery_voltage_mv >= BAT_3_THRSH_MV) {
-        leds_enable(true);
-    } else if (battery_voltage_mv >= BAT_2_THRSH_MV) {
-        led_enable(0, true);
-        led_enable(1, true);
-        led_enable(2, false);
-    } else if (battery_voltage_mv >= BAT_1_THRSH_MV) {
-        led_enable(0, true);
-        led_enable(1, false);
-        led_enable(2, false);
-    } else {
-        static bool toggle = true;
-        led_enable(0, toggle);
-        led_enable(1, false);
-        led_enable(2, false);
-
-        if (timer_is_expired(&timer_blink)) {
-            timer_set_relative_ms(&timer_blink, 500);
-            toggle = !toggle;
+    uint8_t count = battery_led_count(get_battery_voltage_mv());
+    if (count >= 2) {
+        for (int led = 0; led < LED_NUM; led++) {
+            led_enable(led, led < count);
         }
+        return;
+    }
+
+    if (timer_is_expired(&timer_blink)) {
+        timer_set_relative_ms(&timer_blink, count == 1 ? BATTERY_LOW_BLINK_MS : BATTERY_CRITICAL_BLINK_MS);
+        toggle = !toggle;
+    }
+    led_enable(0, toggle);
+    led_enable(1, false);
+    led_enable(2, false);
+}
+
+/// While nothing is connected: the battery leds fade in and out (critical still blinks).
+static void display_idle(void) {
+    static soft_timer_t timer_step;
+
+    uint8_t count = battery_led_count(get_battery_voltage_mv());
+    if (count == 0) {
+        display_battery_level();
+        return;
+    }
+    if (led_pwm_attached && !timer_is_expired(&timer_step)) {
+        return;
+    }
+    timer_set_relative_ms(&timer_step, LED_FADE_STEP_MS);
+
+    if (!led_pwm_attached) {
+        if (!led_pwm->isOwner(LED_PWM_TOKEN) && !led_pwm->takeOwnership(LED_PWM_TOKEN)) {
+            return;
+        }
+        for (int led = 0; led < LED_NUM; led++) {
+            led_pwm->addPin(led_pin_mapping[led]);
+        }
+        led_pwm_attached = true;
+    }
+
+    // Triangle wave, squared so the fade looks even to the eye.
+    const uint32_t half = LED_FADE_PERIOD_MS / 2;
+    uint32_t phase = millis() % LED_FADE_PERIOD_MS;
+    uint32_t ramp = (phase < half ? phase : LED_FADE_PERIOD_MS - phase) * 255 / half;
+    uint16_t brightness = (uint16_t)(ramp * ramp / 255);
+
+    // Inverted: the leds are active low.
+    for (int led = 0; led < LED_NUM; led++) {
+        led_pwm->writePin(led_pin_mapping[led], led < count ? brightness : 0, true);
     }
 }
 
@@ -525,7 +593,7 @@ static bool auto_off_process(void) {
     static soft_timer_t timer_blink;
 
     if (!active) {
-        if (settings->configs[config_cur].time_autooff_s == 0 || !timer_is_expired(&timer_autooff)) {
+        if (autooff_s == 0 || !timer_is_expired(&timer_autooff)) {
             return false;
         }
         active = true;
@@ -553,9 +621,7 @@ static bool auto_off_process(void) {
 
     active = false;
     leds_enable(false);
-    LOGD(MODULE_NAME,
-         "Auto-off timer expired after %lus, turning off if not connected to 5V USB.",
-         settings->configs[config_cur].time_autooff_s);
+    LOGD(MODULE_NAME, "Auto-off timer expired after %lus, turning off if not connected to 5V USB.", autooff_s);
     delay(100);
     power_off();
 
@@ -712,7 +778,13 @@ static void reset_battery_timer() {
 }
 
 void refresh_autooff_timer(void) {
-    timer_set_relative_s(&timer_autooff, settings->configs[config_cur].time_autooff_s);
+    // Nothing connected: turn off sooner, unless the config's time is shorter.
+    uint32_t seconds = settings->configs[config_cur].time_autooff_s;
+    if (ble_get_connected() == 0 && AUTO_OFF_UNCONNECTED_S > 0 && (seconds == 0 || seconds > AUTO_OFF_UNCONNECTED_S)) {
+        seconds = AUTO_OFF_UNCONNECTED_S;
+    }
+    autooff_s = seconds;
+    timer_set_relative_s(&timer_autooff, seconds);
 }
 
 static void set_startup_timer() {

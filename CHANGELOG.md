@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- While nothing is connected, the battery LEDs fade in and out, and the pedal turns off after 5 minutes (or the configured auto-off time, if shorter).
+- A low battery blinks its LED at power-on.
 - Delete saved devices from the devices screen.
 
 ### Changed
