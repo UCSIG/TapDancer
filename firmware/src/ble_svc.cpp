@@ -43,8 +43,8 @@ static BLEBas blebas;
 // Settings object.
 static struct settings* settings;
 
-// Connection handling.
-static enum pairing_status g_pairing_state = PAIRING_IDLE;
+// Pairing handshake: set by the callback task, resolved by the main loop.
+static volatile enum pairing_status g_pairing_state = PAIRING_IDLE;
 
 // UART routing. Several centrals can be connected at once, so incoming bytes
 // are assembled into lines per connection (in the Bluefruit callback task).
