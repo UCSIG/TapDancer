@@ -1,17 +1,6 @@
 /// @file main.cpp
 ///
-/// https://github.com/littlefs-project/littlefs
-/// https://github.com/adafruit/Adafruit_nRF52_Arduino/blob/00d0801c1461ff60d563426ceffe87b8e3e919bd/libraries/InternalFileSytem/examples/Internal_ReadWrite/Internal_ReadWrite.ino
-/// https://github.com/adafruit/Adafruit_nRF52_Arduino/tree/00d0801c1461ff60d563426ceffe87b8e3e919bd/libraries/InternalFileSytem/examples
-/// https://forum.seeedstudio.com/t/seeed-xiao-nrf52840-sense-external-onboard-flash-arduino-example-code/270001/7
-/// https://gitlab.com/arduino5184213/seeed_xiao_nrf52840/flash_speedtest/-/tree/master
-///
-/// [TODO]:
-/// - Provide more defaults.
-/// - Split config files for faster writing
-///
-/// InternalFileSystem:
-/// It uses 7 * 4096 B = 28672 B / 28 kB of internal flash storage.
+/// Main loop: buttons, leds, battery, config jumpers, auto-off and prompts.
 ///
 /// @author UCSIG
 /// @date March 11, 2024
@@ -34,6 +23,9 @@ static Button2 buttons[BUTTON_NUM] = {Button2(), Button2(), Button2()};
 
 // Settings.
 static struct settings* settings;
+
+// BLE name: BLE_NAME, a space and the last 4 characters of the MCU id.
+static char ble_name[sizeof(BLE_NAME) + 1 + 4];
 static uint8_t config_cur = 0;
 
 // Configs and mappings.
@@ -96,8 +88,6 @@ void setup() {
     NRF_POWER->RESETREAS = NRF_POWER->RESETREAS;
 
     Serial.begin(115200);
-    // while (!Serial)
-    //     ;
 
     // Init gpios and buttons.
     init_gpios();
@@ -138,11 +128,8 @@ void setup() {
     }
     display_battery_level();
 
-    // Make ble name.
-    // BLE_NAME + space + 2 bytes (4 characters) unique id + null.
     const char* mcu_unique_id = getMcuUniqueID();
-    static char ble_name[strlen(BLE_NAME) + 1 + 4 + 1];
-    sprintf(ble_name, "%s %s", BLE_NAME, mcu_unique_id + strlen(mcu_unique_id) - 4);
+    snprintf(ble_name, sizeof(ble_name), "%s %s", BLE_NAME, mcu_unique_id + strlen(mcu_unique_id) - 4);
 
     // Initialize ble.
     ble_init(ble_name, settings);
@@ -660,55 +647,35 @@ static uint8_t get_battery_level(float battery_voltage_mv) {
 
 /* ----------------------------- CLICK HANDLERS ----------------------------- */
 static void pressed_handler(Button2& btn) {
-    LOGD(MODULE_NAME,
-         "%s: press",
-         (btn.getID() == PRIMARY_BUTTON)     ? "B1"
-         : (btn.getID() == SECONDARY_BUTTON) ? "B2"
-                                             : "B3");
+    LOGD(MODULE_NAME, "B%d: press", btn.getID() + 1);
     ble_send_keypress(&settings->configs[config_cur].button_configs[btn.getID()].keycodes[SINGLE_CLICK], true);
     cmd_send_keypress((enum buttons)btn.getID(), true);
     refresh_autooff_timer();
 }
 
 static void released_handler(Button2& btn) {
-    LOGD(MODULE_NAME,
-         "%s: release",
-         (btn.getID() == PRIMARY_BUTTON)     ? "B1"
-         : (btn.getID() == SECONDARY_BUTTON) ? "B2"
-                                             : "B3");
+    LOGD(MODULE_NAME, "B%d: release", btn.getID() + 1);
     ble_send_keypress(&settings->configs[config_cur].button_configs[btn.getID()].keycodes[SINGLE_CLICK], false);
     cmd_send_keypress((enum buttons)btn.getID(), false);
     refresh_autooff_timer();
 }
 
 static void single_click_handler(Button2& btn) {
-    LOGD(MODULE_NAME,
-         "%s: single",
-         (btn.getID() == PRIMARY_BUTTON)     ? "B1"
-         : (btn.getID() == SECONDARY_BUTTON) ? "B2"
-                                             : "B3");
+    LOGD(MODULE_NAME, "B%d: single", btn.getID() + 1);
     ble_send_keyclick(&settings->configs[config_cur].button_configs[btn.getID()].keycodes[SINGLE_CLICK]);
     cmd_send_keyclick((enum buttons)btn.getID(), SINGLE_CLICK);
     refresh_autooff_timer();
 }
 
 static void double_click_handler(Button2& btn) {
-    LOGD(MODULE_NAME,
-         "%s: double",
-         (btn.getID() == PRIMARY_BUTTON)     ? "B1"
-         : (btn.getID() == SECONDARY_BUTTON) ? "B2"
-                                             : "B3");
+    LOGD(MODULE_NAME, "B%d: double", btn.getID() + 1);
     ble_send_keyclick(&settings->configs[config_cur].button_configs[btn.getID()].keycodes[DOUBLE_CLICK]);
     cmd_send_keyclick((enum buttons)btn.getID(), DOUBLE_CLICK);
     refresh_autooff_timer();
 }
 
 static void triple_click_handler(Button2& btn) {
-    LOGD(MODULE_NAME,
-         "%s: triple",
-         (btn.getID() == PRIMARY_BUTTON)     ? "B1"
-         : (btn.getID() == SECONDARY_BUTTON) ? "B2"
-                                             : "B3");
+    LOGD(MODULE_NAME, "B%d: triple", btn.getID() + 1);
     ble_send_keyclick(&settings->configs[config_cur].button_configs[btn.getID()].keycodes[TRIPLE_CLICK]);
     cmd_send_keyclick((enum buttons)btn.getID(), TRIPLE_CLICK);
     refresh_autooff_timer();
@@ -721,11 +688,7 @@ static void triple_click_handler(Button2& btn) {
 }
 
 static void long_press_handler(Button2& btn) {
-    LOGD(MODULE_NAME,
-         "%s: long press",
-         (btn.getID() == PRIMARY_BUTTON)     ? "B1"
-         : (btn.getID() == SECONDARY_BUTTON) ? "B2"
-                                             : "B3");
+    LOGD(MODULE_NAME, "B%d: long press", btn.getID() + 1);
 
     // Check whether to send a keycode or to turn off the device.
     if (ble_keyboard_report_empty(&settings->configs[config_cur].button_configs[btn.getID()].keycodes[LONG_PRESS])) {
@@ -783,11 +746,6 @@ static void print_tapdancer_information(void) {
     // Retrieve relevant information.
     const char* bootloader_version = getBootloaderVersion();
     const char* mcu_unique_id = getMcuUniqueID();
-
-    // Make ble name.
-    // BLE_NAME + space + 2 bytes (4 characters) unique id + null.
-    char ble_name[strlen(BLE_NAME) + 1 + +4 + 1];
-    sprintf(ble_name, "%s %s", BLE_NAME, mcu_unique_id + strlen(mcu_unique_id) - 4);
 
     // Print information.
     LOGI(MODULE_NAME, "------------------- TAPDANCER -------------------");

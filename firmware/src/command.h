@@ -1,6 +1,6 @@
 /// @file command.h
 ///
-/// @author USIG
+/// @author UCSIG
 /// @date September 19, 2024
 #ifndef H_COMMAND
 #define H_COMMAND

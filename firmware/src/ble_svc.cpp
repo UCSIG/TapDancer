@@ -283,7 +283,7 @@ bool ble_pair_passkey_cb(uint16_t conn_hdl, uint8_t const passkey[6], bool match
          "Pair passkey callback done - pairing %s",
          (g_pairing_state == PAIRING_CONFIRMED) ? "confirmed" : "timeout");
 
-    // If set to true, the paring process is finished.
+    // If set to true, the pairing process is finished.
     return (g_pairing_state == PAIRING_CONFIRMED);
 }
 
@@ -302,7 +302,7 @@ void ble_pair_complete_cb(uint16_t conn_hdl, uint8_t auth_status) {
 }
 
 void ble_secured_conn_cb(uint16_t conn_hdl) {
-    LOGD(MODULE_NAME, "[%lu] Secured connestion callback", conn_hdl);
+    LOGD(MODULE_NAME, "[%lu] Secured connection callback", conn_hdl);
 
     // Bonding status changed.
     g_conn_change_count++;
@@ -426,7 +426,7 @@ static void ble_remove_key_from_report(hid_keyboard_report_t* keyboard_report) {
     // Clear modifier bits.
     g_keyboard_report.modifier &= ~keyboard_report->modifier;
 
-    // Remove from global keycodes.1
+    // Remove from global keycodes.
     int input_idx = 0;
     for (int i = 0; i < 6; i++) {
         if (g_keyboard_report.keycode[i] == keyboard_report->keycode[input_idx]) {

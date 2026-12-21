@@ -22,7 +22,7 @@
 ///     ~K-2-0-0<79,0,0,0,0,0>*
 ///     - The keycode array for single click of config 2 of the primary button is set to 79,0,0,0,0,0
 ///
-/// @author USIG
+/// @author UCSIG
 /// @date September 19, 2024
 #include <Arduino.h>
 #include "main.h"
@@ -366,7 +366,7 @@ static void cmd_S_BLINK_blink_device(const char* command) {
 }
 
 static void cmd_S_A_OFF_refresh_auto_off(const char* command) {
-    // LOGD(MODULE_NAME, "%s: Refresh autooff timer", command);
+    (void)command;
     refresh_autooff_timer();
 }
 

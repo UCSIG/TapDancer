@@ -24,7 +24,7 @@
 /// [OPT] How often to retry saving the settings file in case of a write failure.
 #define SETTINGS_SAVE_RETRY_COUNT          3
 
-/* ------------------------------ DEFAUL VALUES ----------------------------- */
+/* ------------------------------ DEFAULT VALUES ---------------------------- */
 /// [OPT] Default user config name.
 #define DEFAULT_CONFIG_NAME                "Default"
 /// [OPT] Maximum number of simultaneous ble connections. Maximum: 20
@@ -83,7 +83,7 @@ struct button_config {
     uint32_t timing_long_click_ms;
 };
 
-// A user can selet between @ref CONFIG_NUM different configurations.
+// A user can select between @ref CONFIG_NUM different configurations.
 struct user_config {
     uint32_t time_autooff_s; // Set to 0 to disable auto-off.
     char config_name[MAX_CONFIG_NAME_LEN];

@@ -1,4 +1,18 @@
-/// @g_file settings.cpp
+/// @file settings.cpp
+///
+/// Storage:
+/// https://github.com/littlefs-project/littlefs
+/// https://github.com/adafruit/Adafruit_nRF52_Arduino/blob/00d0801c1461ff60d563426ceffe87b8e3e919bd/libraries/InternalFileSytem/examples/Internal_ReadWrite/Internal_ReadWrite.ino
+/// https://github.com/adafruit/Adafruit_nRF52_Arduino/tree/00d0801c1461ff60d563426ceffe87b8e3e919bd/libraries/InternalFileSytem/examples
+/// https://forum.seeedstudio.com/t/seeed-xiao-nrf52840-sense-external-onboard-flash-arduino-example-code/270001/7
+/// https://gitlab.com/arduino5184213/seeed_xiao_nrf52840/flash_speedtest/-/tree/master
+///
+/// [TODO]:
+/// - Provide more defaults.
+/// - Split config files for faster writing
+///
+/// InternalFileSystem:
+/// It uses 7 * 4096 B = 28672 B / 28 kB of internal flash storage.
 ///
 /// BLE Hid codes:
 /// https://www.usb.org/sites/default/files/documents/hut1_12v2.pdf
@@ -40,7 +54,7 @@ static File g_file(InternalFS);
 /* -------------------------------- FUNCTIONS ------------------------------- */
 static void settings_set_defaults(void);
 static void settings_set_config_name(uint8_t config_num, const char* config_name);
-static void settings_set_time_autooff_s(uint8_t config_num, uint16_t time_autooff_s);
+static void settings_set_time_autooff_s(uint8_t config_num, uint32_t time_autooff_s);
 static void settings_set_all_buttons_click_timing(uint8_t config_num,
                                                   uint32_t timing_double_click_ms,
                                                   uint32_t timing_long_click_ms);
@@ -73,33 +87,9 @@ bool settings_init(void) {
     settings.ble_config.max_connections = DEFAULT_BLE_MAX_CONNECTIONS;
     settings.ble_config.tx_power = DEFAULT_BLE_TX_POWER;
 
-    // Write the default settings for all available slots.
+    // Start every slot untouched, then add the factory configs.
     for (int config = 0; config < CONFIG_NUM; config++) {
-        strncpy(settings.configs[config].config_name, DEFAULT_CONFIG_NAME, MAX_CONFIG_NAME_LEN);
-
-        settings.configs[config].time_autooff_s = DEFAULT_TIME_AUTOOFF_S;
-
-        // Untouched slots are not "in use" until configured below or edited via the app.
-        settings.configs[config].in_use = 0;
-
-        // Set the keycodes to be sent.
-        for (int button = 0; button < BUTTON_NUM; button++) {
-            settings.configs[config].button_configs[button].keycodes[SINGLE_CLICK].modifier = MODIFIER_CLICK;
-            settings.configs[config].button_configs[button].keycodes[SINGLE_CLICK].keycode[0] = KEYCODE_SINGLE_CLICK;
-
-            settings.configs[config].button_configs[button].keycodes[DOUBLE_CLICK].modifier = MODIFIER_CLICK;
-            settings.configs[config].button_configs[button].keycodes[DOUBLE_CLICK].keycode[0] = KEYCODE_DOUBLE_CLICK;
-
-            settings.configs[config].button_configs[button].keycodes[TRIPLE_CLICK].modifier = MODIFIER_CLICK;
-            settings.configs[config].button_configs[button].keycodes[TRIPLE_CLICK].keycode[0] = KEYCODE_TRIPLE_CLICK;
-
-            settings.configs[config].button_configs[button].keycodes[LONG_PRESS].modifier = MODIFIER_CLICK;
-            settings.configs[config].button_configs[button].keycodes[LONG_PRESS].keycode[0] = KEYCODE_LONGPRESS;
-
-            // Button timings.
-            settings.configs[config].button_configs[button].timing_double_click_ms = BUTTON_DOUBLE_CLICK_MS;
-            settings.configs[config].button_configs[button].timing_long_click_ms = BUTTON_LONG_CLICK_MS;
-        }
+        settings_reset_config(config);
     }
     settings_set_defaults();
 
@@ -200,25 +190,6 @@ static void settings_set_defaults(void) {
     settings.configs[1].in_use = 1;
     settings.configs[2].in_use = 1;
     settings.configs[3].in_use = 1;
-
-    // /* ------------------------------ CONFIG 3 ------------------------------ */
-    // strncpy(settings.configs[3].config_name, "Gamer", MAX_CONFIG_NAME_LEN);
-    // settings.configs[3].time_autooff_s = DEFAULT_TIME_AUTOOFF_S;
-
-    // settings.configs[3].button_configs[PRIMARY_BUTTON].keycodes[SINGLE_CLICK].keycode[0] = HID_KEY_W;
-    // settings.configs[3].button_configs[PRIMARY_BUTTON].keycodes[DOUBLE_CLICK].keycode[0] = HID_KEY_A;
-    // settings.configs[3].button_configs[PRIMARY_BUTTON].keycodes[TRIPLE_CLICK].keycode[0] = HID_KEY_S;
-    // settings.configs[3].button_configs[PRIMARY_BUTTON].keycodes[LONG_PRESS].keycode[0] = HID_KEY_D;
-
-    // settings.configs[3].button_configs[SECONDARY_BUTTON].keycodes[SINGLE_CLICK].keycode[0] = HID_KEY_LEFT_SHIFT;
-    // settings.configs[3].button_configs[SECONDARY_BUTTON].keycodes[DOUBLE_CLICK].keycode[0] = HID_KEY_LEFT_CTRL;
-    // settings.configs[3].button_configs[SECONDARY_BUTTON].keycodes[TRIPLE_CLICK].keycode[0] = HID_KEY_R;
-    // settings.configs[3].button_configs[SECONDARY_BUTTON].keycodes[LONG_PRESS].keycode[0] = HID_KEY_SPACE;
-
-    // settings.configs[3].button_configs[TERTIARY_BUTTON].keycodes[SINGLE_CLICK].keycode[0] = HID_KEY_1;
-    // settings.configs[3].button_configs[TERTIARY_BUTTON].keycodes[DOUBLE_CLICK].keycode[0] = HID_KEY_2;
-    // settings.configs[3].button_configs[TERTIARY_BUTTON].keycodes[TRIPLE_CLICK].keycode[0] = HID_KEY_3;
-    // settings.configs[3].button_configs[TERTIARY_BUTTON].keycodes[LONG_PRESS].keycode[0] = HID_KEY_Q;
 }
 
 static bool settings_load(void) {
@@ -382,7 +353,7 @@ static void settings_set_config_name(uint8_t config_num, const char* config_name
     settings.configs[config_num].config_name[MAX_CONFIG_NAME_LEN - 1] = '\0';
 }
 
-static void settings_set_time_autooff_s(uint8_t config_num, uint16_t time_autooff_s) {
+static void settings_set_time_autooff_s(uint8_t config_num, uint32_t time_autooff_s) {
     settings.configs[config_num].time_autooff_s = time_autooff_s;
 }
 

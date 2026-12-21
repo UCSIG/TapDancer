@@ -1,4 +1,4 @@
-/// @file ble_svc.cpp
+/// @file ble_svc.h
 ///
 /// @author UCSIG
 /// @date September 14, 2024

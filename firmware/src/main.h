@@ -30,10 +30,6 @@
 #define SOFTWARE_VERSION                           "1.5.6." BUILD_COUNT_STR
 #define HARDWARE_REVISION                          "1.0.0"
 
-/* -------------------------------- SETTINGS -------------------------------- */
-/// [FLAG] Define debug mode, wait for serial port etc.
-#define FLAG_DEBUG                                 (1)
-
 /* ---------------------------- DISPLAY SETTINGS ---------------------------- */
 /// [OPT] How long to display the battery level after startup using the leds in ms.
 #define TIME_DISPLAY_BATTERY_VOLTAGE_MS            3000
