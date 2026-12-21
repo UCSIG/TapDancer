@@ -155,6 +155,7 @@ void setup() {
 void loop() {
     static bool connection_status_changed = false;
     static uint8_t connections_prev = 0;
+
     // Ignore buttons until all are released (after power-on and prompts).
     static bool wait_for_release = true;
 

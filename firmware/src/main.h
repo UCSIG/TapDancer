@@ -27,7 +27,7 @@
 #include <stdint.h>
 
 /* ---------------------------- FIRMWARE SETTINGS --------------------------- */
-#define SOFTWARE_VERSION                           "1.5.6." BUILD_COUNT_STR
+#define SOFTWARE_VERSION                           "1.5.7." BUILD_COUNT_STR
 #define HARDWARE_REVISION                          "1.0.0"
 
 /* ---------------------------- DISPLAY SETTINGS ---------------------------- */
@@ -84,7 +84,7 @@
 #define BLE_TIMEOUT_DELETE_BONDING_INFO_S          ((uint32_t)30)
 
 /// [OPT] Interval after which the connection is closed if not in range in ms.
-#define BLE_SUPERVISION_TIMEOUT_MS                 ((uint32_t)1500)
+#define BLE_SUPERVISION_TIMEOUT_MS                 ((uint32_t)4000)
 
 /// [OPT] Radio time reserved per connection and connection event, in 1.25 ms units.
 #define BLE_EVENT_LENGTH                           6

@@ -25,6 +25,7 @@ void ble_init(const char* ble_name, struct settings* settings_in);
 // BLE connections.
 void ble_disconnect_all(void);
 void ble_clear_bonds(void);
+
 /// Run the pairing confirmation prompt (leds, button). Non-blocking; call
 /// every loop. @return true while the prompt owns the leds and buttons.
 bool ble_pairing_process(void);
