@@ -29,9 +29,8 @@ void cmd_process_sync(void);
 /// @return true if a deferred operation is pending.
 bool cmd_task_pending(void);
 
-/// Perform the pending deferred operation (if any). Call from the main
-/// loop while the device is idle so the blocking flash access stays out of the
-/// BLE command-handling context.
+/// Perform all pending deferred operations. Call from the main loop while no
+/// button is held, so the blocking flash write never delays a key press.
 /// @return true if an operation was performed, false if none was pending.
 bool cmd_process_task(void);
 

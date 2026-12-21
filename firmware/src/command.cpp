@@ -39,14 +39,12 @@ using namespace Adafruit_LittleFS_Namespace;
 #define MODULE_NAME "[CMD ] "
 
 /* ---------------------------------- TYPES --------------------------------- */
-/// Deferred operations requested by the command handlers. Command
-/// handlers run in the BLE command-handling context where blocking flash
-/// access is undesirable, so they request an operation and the main loop
-/// performs it while idle.
-enum cmd_task_types {
-    CMD_TASK_NONE = 0,    ///< Nothing pending.
-    CMD_TASK_FLUSH,       ///< Write the saved settings to flash.
-    CMD_TASK_RESTART_ADV, ///< Restart advertising (e.g. after a settings change affecting the advertising).
+/// Deferred operations, as bit flags so several can be pending at once.
+/// Handlers only request them; the main loop runs them while no button is
+/// held, so a slow flash write never delays a key press.
+enum cmd_task_flags {
+    CMD_TASK_FLUSH = 1 << 0,       ///< Write the saved settings to flash.
+    CMD_TASK_RESTART_ADV = 1 << 1, ///< Restart advertising with @ref g_adv_timeout_s.
 };
 
 /* --------------------------------- GLOBALS -------------------------------- */
@@ -63,14 +61,10 @@ struct command {
 };
 static struct command cmd;
 
-// Pending deferred flash operation. Written from the BLE command-handling
-// context and consumed by @ref cmd_process_task in the main loop, hence
-// volatile.
-struct cmd_task {
-    enum cmd_task_types type;
-    uint32_t payload;
-};
-static volatile struct cmd_task g_pending_task;
+// Pending deferred operations (@ref cmd_task_flags). Commands are parsed in
+// the main loop, so no locking is needed.
+static uint8_t g_pending_tasks = 0;
+static uint16_t g_adv_timeout_s = 0;
 
 // Multi-app sync: after config changes, the configurations are pushed to the
 // other connected apps once no further change came in for this long.
@@ -95,8 +89,8 @@ static struct cmd_cons_sync g_cons_sync = {.seen_count = 0, .pending = false, .d
 static uint16_t g_send_skip_conn = BLE_CONN_HANDLE_INVALID;
 
 /* -------------------------------- FUNCTIONS ------------------------------- */
-/// Request a deferred operation.
-static void cmd_request_task(struct cmd_task task);
+/// Request a deferred operation; pending ones are kept.
+static void cmd_request_task(enum cmd_task_flags task);
 
 /// Schedule pushing the configurations to the other connected apps.
 static void cmd_request_sync(void);
@@ -270,33 +264,25 @@ void cmd_init(struct settings* settings_in) {
 }
 
 /* --------------------------- DEFERRED FLASH TASK -------------------------- */
-static void cmd_request_task(struct cmd_task task) {
-    g_pending_task.type = task.type;
-    g_pending_task.payload = task.payload;
+static void cmd_request_task(enum cmd_task_flags task) {
+    g_pending_tasks |= task;
 }
 
 bool cmd_task_pending(void) {
-    return g_pending_task.type != CMD_TASK_NONE;
+    return g_pending_tasks != 0;
 }
 
 bool cmd_process_task(void) {
-    // Latch and clear before the (blocking) operation so a request arriving
-    // during it is preserved and handled on the next call.
-    enum cmd_task_types task = g_pending_task.type;
-    g_pending_task.type = CMD_TASK_NONE;
+    uint8_t tasks = g_pending_tasks;
+    g_pending_tasks = 0;
 
-    switch (task) {
-    case CMD_TASK_FLUSH:
+    if (tasks & CMD_TASK_FLUSH) {
         settings_flush();
-        return true;
-
-    case CMD_TASK_RESTART_ADV:
-        ble_restart_advertising(g_pending_task.payload);
-        return true;
-
-    default:
-        return false;
     }
+    if (tasks & CMD_TASK_RESTART_ADV) {
+        ble_restart_advertising(g_adv_timeout_s);
+    }
+    return tasks != 0;
 }
 
 /* ----------------------------------- ACK ---------------------------------- */
@@ -380,7 +366,7 @@ static void cmd_S_S_FLE_save_settings(const char* command) {
     LOGD(MODULE_NAME, "%s: Saving settings%s", command, to_flash ? " to flash" : "");
     settings_commit();
     if (to_flash) {
-        cmd_request_task((struct cmd_task){.type = CMD_TASK_FLUSH});
+        cmd_request_task(CMD_TASK_FLUSH);
     }
     cmd_send_ACK(command, true);
 }
@@ -440,7 +426,8 @@ static void cmd_S_ADV_start_advertising(const char* command) {
     }
 
     LOGD(MODULE_NAME, "%s: Starting advertising for %u seconds", command, timeout);
-    cmd_request_task((struct cmd_task){.type = CMD_TASK_RESTART_ADV, .payload = timeout});
+    g_adv_timeout_s = timeout;
+    cmd_request_task(CMD_TASK_RESTART_ADV);
     cmd_send_ACK(command, true);
 }
 
