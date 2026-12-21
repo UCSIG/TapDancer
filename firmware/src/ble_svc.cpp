@@ -9,6 +9,7 @@
 #include "soft_timer.h"
 #include "keyreport.h"
 #include "proto.h"
+#include "hci_reason.h"
 #include <bluefruit.h>
 #include <Adafruit_LittleFS.h>
 #include <InternalFileSystem.h>
@@ -252,7 +253,7 @@ void ble_restart_advertising(uint16_t timeout) {
 }
 
 void ble_disconnect_cb(uint16_t conn_handle, uint8_t reason) {
-    LOGI(MODULE_NAME, "[%lu] Disconnected, reason = 0x%02X", conn_handle, reason);
+    LOGI(MODULE_NAME, "[%lu] Disconnected: %s (0x%02X)", conn_handle, hci_reason_str(reason), reason);
 
     // Drop any partial UART frame of this connection.
     if (conn_handle < BLE_MAX_CONNECTION) {
