@@ -63,7 +63,7 @@ The PCB sits inside an off-the-shelf Roland DP-2 sustain pedal. The repository c
 - Standard BLE pairing and bonding
 - Three LEDs for battery level, configuration changes and the auto-off countdown; they fade in and out while nothing is connected
 - Configurable auto-off after inactivity (15 minutes by default, 5 minutes while nothing is connected)
-- Around 370 hours of connected runtime on a 1200 mAh cell; 0.16 µA when off
+- Around 1750 hours (about 73 days) of connected runtime on a 1200 mAh cell; 0.16 µA when off
 - Companion app for Android, iOS, Windows, macOS and Linux
 
 ## Specifications
@@ -76,8 +76,8 @@ The PCB sits inside an off-the-shelf Roland DP-2 sustain pedal. The repository c
 | Stored configurations | 16 |
 | Simultaneous connections | Up to 4 |
 | Battery | Li-ion / LiPo, approx. 1200 mAh typical |
-| Current draw | 3.2 mA connected, 10 mA advertising, 0.16 µA off |
-| Connected runtime | Approx. 370 h at 1200 mAh |
+| Current draw | 680 µA connected, 10 mA advertising, 0.16 µA off |
+| Connected runtime | Approx. 1750 h (73 days) at 1200 mAh |
 | Auto-off | Configurable, 15 min default (5 min while nothing is connected) |
 | Hardware revision | v1.0.0 |
 
