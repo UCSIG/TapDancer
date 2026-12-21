@@ -1,5 +1,10 @@
 #include "soft_timer.h"
+
+#ifdef ARDUINO
 #include <Arduino.h>
+#else
+uint32_t millis(void); // Provided by the host build (unit tests).
+#endif
 
 void timer_set_absolute(soft_timer_t* timer, uint32_t current_time, uint32_t duration) {
     timer->_start_time = current_time;

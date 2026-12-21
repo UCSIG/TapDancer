@@ -7,6 +7,7 @@
 #include "ble_svc.h"
 #include "settings.h"
 #include "soft_timer.h"
+#include "keyreport.h"
 #include <bluefruit.h>
 #include <Adafruit_LittleFS.h>
 #include <InternalFileSystem.h>
@@ -88,8 +89,6 @@ static hid_keyboard_report_t g_keyboard_report;
 
 /* -------------------------------- FUNCTIONS ------------------------------- */
 static void ble_release_key(uint16_t conn_hdl);
-static void ble_add_key_to_report(hid_keyboard_report_t* keyboard_report);
-static void ble_remove_key_from_report(hid_keyboard_report_t* keyboard_report);
 
 /* -------------------------------- CALLBACKS ------------------------------- */
 static void ble_connect_cb(uint16_t conn_handle);
@@ -408,51 +407,6 @@ void ble_clear_bonds(void) {
     Bluefruit.Periph.clearBonds();
 }
 
-static void ble_add_key_to_report(hid_keyboard_report_t* keyboard_report) {
-    // Set modifier bits.
-    g_keyboard_report.modifier |= keyboard_report->modifier;
-
-    // Add to global keycodes.
-    int input_idx = 0;
-    for (int i = 0; i < 6; i++) {
-        if (g_keyboard_report.keycode[i] == 0) {
-            g_keyboard_report.keycode[i] = keyboard_report->keycode[input_idx];
-            input_idx++;
-        }
-    }
-}
-
-static void ble_remove_key_from_report(hid_keyboard_report_t* keyboard_report) {
-    // Clear modifier bits.
-    g_keyboard_report.modifier &= ~keyboard_report->modifier;
-
-    // Remove from global keycodes.
-    int input_idx = 0;
-    for (int i = 0; i < 6; i++) {
-        if (g_keyboard_report.keycode[i] == keyboard_report->keycode[input_idx]) {
-            g_keyboard_report.keycode[i] = 0;
-            input_idx++;
-        }
-    }
-
-    // It isn't ideal to have zeros as gaps in the array.
-    // Remove them here.
-    uint8_t keycode_temp[6] = {0};
-    int keycode_temp_idx = 0;
-    for (int i = 0; i < 6; i++) {
-        // Copy non-zero values to temp array.
-        if (g_keyboard_report.keycode[i] != 0) {
-            keycode_temp[keycode_temp_idx] = g_keyboard_report.keycode[i];
-            keycode_temp_idx++;
-        }
-    }
-
-    // Copy back to the original array
-    for (int i = 0; i < 6; i++) {
-        g_keyboard_report.keycode[i] = keycode_temp[i];
-    }
-}
-
 void ble_send_keyclick(hid_keyboard_report_t* keyboard_report) {
     ble_send_keypress(keyboard_report, true);
     delay(20);
@@ -464,37 +418,36 @@ void ble_send_keyclick(hid_keyboard_report_t* keyboard_report) {
 }
 
 void ble_send_keypress(hid_keyboard_report_t* keyboard_report, bool pressed) {
-    // Add keys to keyboard report.
-    if (pressed) {
-        ble_add_key_to_report(keyboard_report);
-    } else {
-        ble_remove_key_from_report(keyboard_report);
+    // Media keys go out as their own consumer report, apart from held keys.
+    if (keyreport_is_consumer(keyboard_report)) {
+        uint16_t usage_code = pressed ? keyreport_consumer_usage(keyboard_report) : 0;
+        for (uint16_t conn_hdl = 0; conn_hdl < BLE_MAX_CONNECTION; conn_hdl++) {
+            if (ble_is_connected(conn_hdl)) {
+                blehid.consumerReport(conn_hdl, usage_code);
+            }
+        }
+        LOGT(MODULE_NAME, "Consumer Key: %04X", usage_code);
+        return;
     }
 
-    // Send keyboard report.
-    bool consumer_key = ble_keyboard_report_is_consumer_key(keyboard_report);
-    uint16_t usage_code = (g_keyboard_report.keycode[0] << 8) | g_keyboard_report.keycode[1];
+    // Keys of all held buttons are combined into one report.
+    if (pressed) {
+        keyreport_add(&g_keyboard_report, keyboard_report);
+    } else {
+        keyreport_remove(&g_keyboard_report, keyboard_report);
+    }
+
     for (uint16_t conn_hdl = 0; conn_hdl < BLE_MAX_CONNECTION; conn_hdl++) {
-        if (!ble_is_connected(conn_hdl)) {
-            continue;
-        }
-        if (consumer_key) {
-            blehid.consumerReport(conn_hdl, usage_code);
-        } else {
+        if (ble_is_connected(conn_hdl)) {
             blehid.keyboardReport(conn_hdl, g_keyboard_report.modifier, g_keyboard_report.keycode);
         }
     }
 
-    if (consumer_key) {
-        LOGT(MODULE_NAME, "Consumer Key: %04X", usage_code);
-
-    } else {
-        LOGNT(MODULE_NAME, "Keys: mod.: 0x%02X, keys: ", g_keyboard_report.modifier);
-        for (int i = 0; i < 6; i++) {
-            LOGNT("", "%02X", g_keyboard_report.keycode[i]);
-        }
-        LOGT("", "");
+    LOGNT(MODULE_NAME, "Keys: mod.: 0x%02X, keys: ", g_keyboard_report.modifier);
+    for (int i = 0; i < 6; i++) {
+        LOGNT("", "%02X", g_keyboard_report.keycode[i]);
     }
+    LOGT("", "");
 }
 
 static void ble_release_key(uint16_t conn_hdl) {
@@ -511,28 +464,6 @@ void ble_release_key_all(void) {
         }
         ble_release_key(conn_hdl);
     }
-}
-
-bool ble_keyboard_report_empty(hid_keyboard_report_t* keyboard_report) {
-    bool keyboard_report_empty = true;
-
-    // Check if the modifier is zero.
-    if (keyboard_report->modifier != 0) {
-        keyboard_report_empty = false;
-    }
-
-    // Check if the keycodes are all zero.
-    for (int i = 0; i < 6; i++) {
-        if (keyboard_report->keycode[i] != 0) {
-            keyboard_report_empty = false;
-        }
-    }
-
-    return keyboard_report_empty;
-}
-
-bool ble_keyboard_report_is_consumer_key(hid_keyboard_report_t* keyboard_report) {
-    return (keyboard_report->keycode[5] == KEYCODE_CONSUMER_KEY);
 }
 
 bool ble_pairing_process(void) {

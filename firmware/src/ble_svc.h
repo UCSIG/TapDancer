@@ -47,8 +47,6 @@ bool ble_set_tx_power(int8_t power);
 void ble_send_keyclick(hid_keyboard_report_t* keyboard_report);
 void ble_send_keypress(hid_keyboard_report_t* keyboard_report, bool pressed);
 void ble_release_key_all(void);
-bool ble_keyboard_report_empty(hid_keyboard_report_t* keyboard_report);
-bool ble_keyboard_report_is_consumer_key(hid_keyboard_report_t* keyboard_report);
 
 // BLE BAS Battery.
 void ble_notify_battery(uint8_t battery_level);

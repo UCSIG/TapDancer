@@ -6,6 +6,7 @@
 #define H_SETTINGS
 
 #include "crc.h"
+#include "keyreport.h"
 #include <bluefruit.h>
 
 /* -------------------------------- SETTINGS -------------------------------- */
@@ -20,7 +21,7 @@
 /// [OPT] The config magic value to use the jumpers for selecting the config index.
 #define CONFIG_MAGIC                       UINT8_MAX
 /// [OPT] The magic keycode at the last index of a keycode map to indicate a consumer key.
-#define KEYCODE_CONSUMER_KEY               UINT8_MAX
+#define KEYCODE_CONSUMER_KEY               KEYREPORT_CONSUMER_MARKER
 /// [OPT] How often to retry saving the settings file in case of a write failure.
 #define SETTINGS_SAVE_RETRY_COUNT          3
 

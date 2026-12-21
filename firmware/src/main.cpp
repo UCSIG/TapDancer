@@ -14,10 +14,14 @@
 #include "command.h"
 #include <Button2.h>
 #include "soft_timer.h"
+#include "keyreport.h"
+#include "levels.h"
 #include <string.h>
 #define MODULE_NAME "[MAIN] "
 
 /* --------------------------------- GLOBALS -------------------------------- */
+static_assert(LEVELS_CONFIG_COUNT == CONFIG_NUM, "one jumper setting per config");
+
 // Button objects.
 static Button2 buttons[BUTTON_NUM] = {Button2(), Button2(), Button2()};
 
@@ -30,8 +34,6 @@ static uint8_t config_cur = 0;
 
 // Configs and mappings.
 static uint8_t led_pin_mapping[LED_NUM] = {PIN_LED_1, PIN_LED_2, PIN_LED_3};
-const uint16_t config_adc_thrsh_lut[16] =
-    {306, 880, 1347, 1711, 2018, 2292, 2529, 2724, 2896, 3056, 3200, 3321, 3431, 3536, 3631, 4096};
 
 // Timers.
 static soft_timer_t timer_startup;
@@ -46,14 +48,13 @@ static int8_t startup_key_button = -1;
 /* ----------------------------- GPIO AND CONFIG ---------------------------- */
 static void init_gpios(void);
 static uint32_t get_config_reading_adc(void);
-static uint8_t get_config(uint32_t config_reading);
 
 /* ---------------------------- POWER AND BATTERY --------------------------- */
 static void power_enable(bool enable);
 static void voltage_divider_enable(bool enable);
 static void onboard_leds_disable(void);
 static float get_battery_voltage_mv(void);
-static uint8_t get_battery_level(float battery_voltage_mv);
+static uint8_t battery_percent(float battery_voltage_mv);
 static void reset_battery_timer(void);
 static void set_startup_timer(void);
 
@@ -113,7 +114,7 @@ void setup() {
         for (int i = 0; i < 10; i++) {
             get_config_reading_adc();
         }
-        config_cur = get_config(get_config_reading_adc());
+        config_cur = levels_config_from_adc(get_config_reading_adc());
     } else {
         config_cur = settings->config_cur;
     }
@@ -197,7 +198,7 @@ void loop() {
 
         // Get battery voltage and level.
         float battery_voltage_mv = get_battery_voltage_mv();
-        uint8_t battery_level = get_battery_level(battery_voltage_mv);
+        uint8_t battery_level = battery_percent(battery_voltage_mv);
         static soft_timer_t timer_battery_notify;
         if (timer_is_expired(&timer_battery_notify)) {
             timer_set_relative_ms(&timer_battery_notify, BLE_BATTERY_NOTIFY_INTERVAL_MS);
@@ -236,7 +237,7 @@ void loop() {
     if (settings_use_jumper_config()) {
         static uint8_t config_last_reading = 0;
         static soft_timer_t timer_config;
-        uint8_t config_reading = get_config(get_config_reading_adc());
+        uint8_t config_reading = levels_config_from_adc(get_config_reading_adc());
 
         if (config_reading != config_last_reading) {
             config_last_reading = config_reading;
@@ -382,7 +383,7 @@ static void startup_key_init(void) {
         if (!button_pressed((enum buttons)button)) {
             continue;
         }
-        if (ble_keyboard_report_empty(&settings->configs[config_cur].button_configs[button].keycodes[SINGLE_CLICK])) {
+        if (keyreport_is_empty(&settings->configs[config_cur].button_configs[button].keycodes[SINGLE_CLICK])) {
             return;
         }
         startup_key_button = (int8_t)button;
@@ -439,16 +440,6 @@ static uint32_t get_config_reading_adc(void) {
     config_reading = (CONFIG_FILTER_COEFFICIENT * (float)analogRead(PIN_CONFIG_R2R)) +
                      (1.0f - CONFIG_FILTER_COEFFICIENT) * config_reading;
     return (uint32_t)config_reading;
-}
-
-static uint8_t get_config(uint32_t config_reading) {
-    for (int i = 0; i < CONFIG_NUM; i++) {
-        uint16_t lower_threshold = (i != 0) ? config_adc_thrsh_lut[i - 1] : 0;
-        if ((config_reading < config_adc_thrsh_lut[i]) && (config_reading >= lower_threshold)) {
-            return i;
-        }
-    }
-    return 0;
 }
 
 uint8_t get_current_config(void) {
@@ -614,6 +605,10 @@ static void display_power_off(void) {
 }
 
 /* --------------------------------- BATTERY -------------------------------- */
+static uint8_t battery_percent(float battery_voltage_mv) {
+    return levels_battery_percent(battery_voltage_mv, BAT_EMPTY_THRSH_MV, BAT_FULL_MV);
+}
+
 static float get_battery_voltage_mv(void) {
     static bool initial_run = true;
 
@@ -628,21 +623,6 @@ static float get_battery_voltage_mv(void) {
     battery_adc = (BATTERY_FILTER_COEFFICIENT * (float)analogRead(PIN_BATTERY_VOLT)) +
                   (1.0f - BATTERY_FILTER_COEFFICIENT) * battery_adc;
     return (battery_adc / 4096.0f) * ADC_RANGE_MV * VOLTAGE_DIVIDER_FACTOR;
-}
-
-static uint8_t get_battery_level(float battery_voltage_mv) {
-    // Avoid negative percentages.
-    if (battery_voltage_mv < BAT_EMPTY_THRSH_MV) {
-        battery_voltage_mv = BAT_EMPTY_THRSH_MV;
-    }
-
-    uint32_t battery_level = (uint32_t)(100.0f * (float)(battery_voltage_mv - BAT_EMPTY_THRSH_MV) /
-                                        (float)(BAT_FULL_MV - BAT_EMPTY_THRSH_MV));
-
-    if (battery_level > 100) {
-        battery_level = 100;
-    }
-    return (uint8_t)battery_level;
 }
 
 /* ----------------------------- CLICK HANDLERS ----------------------------- */
@@ -691,7 +671,7 @@ static void long_press_handler(Button2& btn) {
     LOGD(MODULE_NAME, "B%d: long press", btn.getID() + 1);
 
     // Check whether to send a keycode or to turn off the device.
-    if (ble_keyboard_report_empty(&settings->configs[config_cur].button_configs[btn.getID()].keycodes[LONG_PRESS])) {
+    if (keyreport_is_empty(&settings->configs[config_cur].button_configs[btn.getID()].keycodes[LONG_PRESS])) {
         turn_off_by_button(btn);
     } else {
         ble_send_keyclick(&settings->configs[config_cur].button_configs[btn.getID()].keycodes[LONG_PRESS]);
@@ -754,7 +734,7 @@ static void print_tapdancer_information(void) {
     LOGI(MODULE_NAME,
          "Battery:        %.2fmV / %d%%",
          get_battery_voltage_mv(),
-         get_battery_level(get_battery_voltage_mv()));
+         battery_percent(get_battery_voltage_mv()));
     LOGI(MODULE_NAME, "BLE Name:       %s", ble_name);
     LOGI(MODULE_NAME, "Bootloader:     %s", bootloader_version);
     LOGI(MODULE_NAME, "MCU ID:         %s", mcu_unique_id);

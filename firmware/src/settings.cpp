@@ -446,13 +446,13 @@ void settings_print_user_config(uint8_t config_num) {
             LOGNT(MODULE_NAME, "       - %s:", settings_get_click_type_string((enum click_type)code));
 
             if ((code == LONG_PRESS) &&
-                ble_keyboard_report_empty(&settings.configs[config_num].button_configs[button].keycodes[code])) {
+                keyreport_is_empty(&settings.configs[config_num].button_configs[button].keycodes[code])) {
                 LOGT("", " turn off device");
                 continue;
             }
 
             // Consumer keyboard report or regular keyboard report?
-            if (ble_keyboard_report_is_consumer_key(
+            if (keyreport_is_consumer(
                     &settings.configs[config_num].button_configs[button].keycodes[code])) {
                 LOGNT("",
                       " %04X - consumer key",

@@ -732,7 +732,7 @@ static void cmd_send_configurations(const char* command) {
                 // ([hi, lo, .., 0xFF]); a high byte of 0 must NOT be stripped or
                 // the app can't reconstruct the code. Send all 6 bytes for them.
                 bool is_consumer =
-                    ble_keyboard_report_is_consumer_key(&settings->configs[cfg].button_configs[button].keycodes[click]);
+                    keyreport_is_consumer(&settings->configs[cfg].button_configs[button].keycodes[click]);
 
                 // Keycodes
                 for (int code = 0; code < 6; code++) {
