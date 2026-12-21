@@ -885,11 +885,9 @@ class _ConfigScreenState extends ConsumerState<ConfigScreen> {
         });
 
         // Set the config on the device. Immediately save to flash.
-        ref.read(bleProvider.notifier).sendCommand(
-              ref.read(bleProvider).selectedDeviceId,
-              BLECommand.setConfigIndex(index, true),
-              true,
-            );
+        final notifier = ref.read(bleProvider.notifier);
+        final deviceId = ref.read(bleProvider).selectedDeviceId;
+        notifier.sendCommand(deviceId, BLECommand.setConfigIndex(index, true), true).then((_) => notifier.sendCommand(deviceId, BLECommand.setSaveSettings(toFlash: true), true));
       },
       child: Container(
         padding: const EdgeInsets.symmetric(

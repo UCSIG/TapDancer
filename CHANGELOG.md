@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Saving, deleting or switching a configuration, and importing configs, write the settings to flash right away, so they survive a power cycle.
 - Binary command protocol between app and firmware, replacing the text format: about a third of the bytes on air, a status code for every request, and sequence numbers. App and firmware must be updated together; the app still reads the version of old firmware to offer the update.
 
 ## [1.2.5] - 2026-12-13

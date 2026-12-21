@@ -853,7 +853,7 @@ class BLENotifier extends StateNotifier<BLEState> {
       }
     }
 
-    if (save) await send(BLECommand.setSaveSettings());
+    if (save) await send(BLECommand.setSaveSettings(toFlash: true));
     if (refresh) await _sendRetry(deviceId, BLECommand.getConfigurations(false));
     return true;
   }
@@ -868,7 +868,7 @@ class BLENotifier extends StateNotifier<BLEState> {
       final applied = await applyUserConfig(deviceId, entry.key, entry.value, save: false, refresh: false);
       ok = ok && applied;
     }
-    await _sendRetry(deviceId, BLECommand.setSaveSettings());
+    await _sendRetry(deviceId, BLECommand.setSaveSettings(toFlash: true));
     await _sendRetry(deviceId, BLECommand.getConfigurations(false));
     return ok;
   }

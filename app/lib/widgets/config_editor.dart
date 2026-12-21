@@ -204,7 +204,8 @@ class _ConfigEditorState extends ConsumerState<ConfigEditor> {
           ),
           TextButton.icon(
             onPressed: () {
-              _send(BLECommand.setSaveSettings());
+              // Write to flash too, so the changes survive a power cycle.
+              _send(BLECommand.setSaveSettings(toFlash: true));
               widget.onClose();
             },
             icon: const Icon(Icons.check, size: 18),
@@ -765,6 +766,7 @@ class _ConfigEditorState extends ConsumerState<ConfigEditor> {
     // Reset the slot on the device (committed immediately), then refresh local
     // state so the config object matches the firmware's defaults.
     await notifier.sendCommand(_deviceId, BLECommand.deleteConfig(widget.configIndex, true), true);
+    await notifier.sendCommand(_deviceId, BLECommand.setSaveSettings(toFlash: true), true);
     await notifier.sendCommand(_deviceId, BLECommand.getConfigurations(false), true);
 
     _config.inUse = false; // immediate feedback; refresh will overwrite shortly
