@@ -3,6 +3,7 @@ name: Firmware tests
 
 on:
   push:
+    branches: ["**"]
     paths: ["firmware/**", ".github/workflows/firmware-tests.yml"]
   pull_request:
     paths: ["firmware/**", ".github/workflows/firmware-tests.yml"]
