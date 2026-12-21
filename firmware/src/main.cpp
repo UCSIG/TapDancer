@@ -35,10 +35,11 @@ static uint8_t config_cur = 0;
 // Configs and mappings.
 static uint8_t led_pin_mapping[LED_NUM] = {PIN_LED_1, PIN_LED_2, PIN_LED_3};
 
-// PWM for fading the leds; while attached, digitalWrite has no effect on them.
+// The leds are always driven by PWM; it is stopped while all are off.
 #define LED_PWM_TOKEN 0x4C454453 // "LEDS"
+#define LED_ON        255
 static HardwarePWM* const led_pwm = &HwPWM2;
-static bool led_pwm_attached = false;
+static uint8_t led_level[LED_NUM];
 
 // Auto-off time in s currently running (see refresh_autooff_timer).
 static uint32_t autooff_s = 0;
@@ -67,8 +68,9 @@ static void reset_battery_timer(void);
 static void set_startup_timer(void);
 
 /* --------------------------------- DISPLAY -------------------------------- */
+static void leds_init(void);
+static void led_set(uint8_t led, uint8_t level);
 static void led_enable(uint8_t led, bool enable);
-static void led_pwm_detach(void);
 static uint8_t battery_led_count(float battery_voltage_mv);
 static void display_battery_level(void);
 static void display_idle(void);
@@ -307,10 +309,7 @@ static void init_gpios(void) {
 
     power_enable(true);
     voltage_divider_enable(true);
-    for (int led = 0; led < LED_NUM; led++) {
-        pinMode(led_pin_mapping[led], OUTPUT);
-        led_enable(led, false);
-    }
+    leds_init();
 
     pinMode(PIN_DEBUG, OUTPUT);
     debug_pin_enable(false);
@@ -486,25 +485,39 @@ static void onboard_leds_disable(void) {
 }
 
 /* --------------------------------- DISPLAY -------------------------------- */
-static void led_enable(uint8_t led, bool enable) {
-    if (led >= LED_NUM) {
-        return;
+static void leds_init(void) {
+    if (!led_pwm->takeOwnership(LED_PWM_TOKEN)) {
+        LOGE(MODULE_NAME, "LED PWM unavailable");
     }
-    led_pwm_detach();
-    digitalWrite(led_pin_mapping[led], enable ? LOW : HIGH);
+    for (int led = 0; led < LED_NUM; led++) {
+        led_pwm->addPin(led_pin_mapping[led]);
+        // Off whenever the PWM is stopped (the leds are active low).
+        digitalWrite(led_pin_mapping[led], HIGH);
+        led_level[led] = 0;
+    }
 }
 
-/// Hand the leds back from the PWM to plain GPIO (off) and stop the PWM.
-static void led_pwm_detach(void) {
-    if (!led_pwm_attached) {
+/// Set a led's brightness (0-255). The PWM, which keeps the 16 MHz clock
+/// running, is stopped while all leds are off.
+static void led_set(uint8_t led, uint8_t level) {
+    if (led >= LED_NUM || led_level[led] == level) {
         return;
     }
-    led_pwm_attached = false;
-    led_pwm->stop();
-    for (int led = 0; led < LED_NUM; led++) {
-        led_pwm->removePin(led_pin_mapping[led]);
-        digitalWrite(led_pin_mapping[led], HIGH);
+    led_level[led] = level;
+
+    // Inverted: the leds are active low. Starts the PWM if stopped.
+    led_pwm->writePin(led_pin_mapping[led], level, true);
+
+    for (int i = 0; i < LED_NUM; i++) {
+        if (led_level[i] != 0) {
+            return;
+        }
     }
+    led_pwm->stop();
+}
+
+static void led_enable(uint8_t led, bool enable) {
+    led_set(led, enable ? LED_ON : 0);
 }
 
 /// Number of leds for the battery level: 3, 2, 1, or 0 when critical.
@@ -558,30 +571,19 @@ static void display_idle(void) {
         display_battery_level();
         return;
     }
-    if (led_pwm_attached && !timer_is_expired(&timer_step)) {
+    if (!timer_is_expired(&timer_step)) {
         return;
     }
     timer_set_relative_ms(&timer_step, LED_FADE_STEP_MS);
-
-    if (!led_pwm_attached) {
-        if (!led_pwm->isOwner(LED_PWM_TOKEN) && !led_pwm->takeOwnership(LED_PWM_TOKEN)) {
-            return;
-        }
-        for (int led = 0; led < LED_NUM; led++) {
-            led_pwm->addPin(led_pin_mapping[led]);
-        }
-        led_pwm_attached = true;
-    }
 
     // Triangle wave, squared so the fade looks even to the eye.
     const uint32_t half = LED_FADE_PERIOD_MS / 2;
     uint32_t phase = millis() % LED_FADE_PERIOD_MS;
     uint32_t ramp = (phase < half ? phase : LED_FADE_PERIOD_MS - phase) * 255 / half;
-    uint16_t brightness = (uint16_t)(ramp * ramp / 255);
+    uint8_t brightness = (uint8_t)(ramp * ramp / 255);
 
-    // Inverted: the leds are active low.
     for (int led = 0; led < LED_NUM; led++) {
-        led_pwm->writePin(led_pin_mapping[led], led < count ? brightness : 0, true);
+        led_set(led, led < count ? brightness : 0);
     }
 }
 
