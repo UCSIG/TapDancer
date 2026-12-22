@@ -191,7 +191,7 @@ flutter build linux        # Linux
 
 Bluetooth permissions and entitlements are already configured in the platform projects.
 
-The app bundles a firmware package for OTA updates in [`app/assets/firmware/`](app/assets/firmware/). After changing the firmware, run [`app/scripts/sync_firmware.ps1`](app/scripts/sync_firmware.ps1) to rebuild it and copy it into the app. [`app/scripts/build_release.ps1`](app/scripts/build_release.ps1) does this and then builds the Android and Windows release files locally.
+The app bundles a firmware package for OTA updates in [`app/assets/firmware/`](app/assets/firmware/). Every `pio run` updates it automatically through [`firmware/tools/bundle_to_app.py`](firmware/tools/bundle_to_app.py). [`app/scripts/build_release.ps1`](app/scripts/build_release.ps1) rebuilds the firmware and then builds the Android and Windows release files locally.
 
 ## Release builds
 
